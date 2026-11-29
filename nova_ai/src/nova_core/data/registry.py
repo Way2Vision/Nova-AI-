@@ -340,9 +340,22 @@ class DatasetRegistry:
             samples = DATASET_CORPORA[dataset_id][:limit]
         return {"dataset": rec, "samples": samples}
 
-    def delete_custom_dataset(self, dataset_id: str, user_id: str | None = None) -> bool:
+    def delete_custom_dataset(
+        self,
+        dataset_id: str,
+        user_id: str | None = None,
+        role: str = "user",
+    ) -> bool:
         if dataset_id in STARTER_DATASETS:
             raise ValueError("Built-in curriculum datasets cannot be deleted.")
+        record = self.store.get_dataset_record(dataset_id)
+        if not record:
+            return False
+        owner_id = record.get("created_by")
+        if owner_id and owner_id != user_id and role != "admin":
+            raise ValueError("Only the dataset owner or an administrator may delete this dataset.")
+        if not owner_id and role != "admin":
+            raise ValueError("Only an administrator may delete a system-owned custom dataset.")
         target = self.custom_dir / f"{dataset_id}.jsonl"
         if target.exists():
             target.unlink()
