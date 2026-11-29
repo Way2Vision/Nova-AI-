@@ -29,7 +29,8 @@ COPY nova_ai/src /app/nova_ai/src
 RUN pip install --no-cache-dir -e /app/nova_ai --no-deps
 
 COPY package.json /app/
-RUN npm install
+# NODE_ENV is production, so explicitly include build-time dev dependencies.
+RUN npm install --include=dev
 
 COPY . /app/
 RUN npm run build && npm prune --omit=dev
