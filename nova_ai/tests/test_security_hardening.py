@@ -201,7 +201,8 @@ class TestSecurityHardening(unittest.TestCase):
     def test_service_rejects_training_jobs_that_fail_hardware_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            store = NovaStore(root / "artifacts" / "nova.db")
+            repo_root = root / "nova_ai"
+            store = NovaStore(repo_root / "artifacts" / "nova.db")
             user = store.create_user("hardware@nova.local", "Hardware", "secret123")
             model = ModelConfig(
                 model_name="tiny-test",
@@ -236,7 +237,7 @@ class TestSecurityHardening(unittest.TestCase):
                             "model_config": model.to_dict(),
                             "train_config": train.to_dict(),
                         },
-                        repo_root=str(root / "nova_ai"),
+                        repo_root=str(repo_root),
                     )
             self.assertEqual(store.list_training_jobs(user["id"]), [])
 
