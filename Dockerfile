@@ -19,7 +19,9 @@ ENV PATH="/opt/nova-venv/bin:$PATH"
 
 # Install the CPU PyTorch build for the Render web service. Large model training
 # should run on a separate GPU host and persist checkpoints to shared storage.
-RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch>=2.3.0" && \
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
+    pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+      --extra-index-url https://pypi.org/simple "torch>=2.3.0" && \
     pip install --no-cache-dir numpy pyyaml pydantic
 
 COPY nova_ai/pyproject.toml nova_ai/README.md /app/nova_ai/
