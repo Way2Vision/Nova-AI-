@@ -14,10 +14,13 @@ from urllib import request as urllib_request
 from nova_core.data.pipeline import sha256_hash
 from nova_core.data.starter_corpus import DATASET_CORPORA, STARTER_DATASETS, export_datasets_to_disk
 from nova_core.db.store import NovaStore
+from nova_core.tools.registry import safe_urlopen
 
 ALLOWED_REMOTE_DOMAINS = (
     "datasets-server.huggingface.co",
     "huggingface.co",
+    "hf.co",
+    "githubusercontent.com",
     "raw.githubusercontent.com",
     "dumps.wikimedia.org",
     "en.wikipedia.org",
@@ -241,7 +244,7 @@ class DatasetRegistry:
             )
 
         req = urllib_request.Request(url.strip(), headers={"User-Agent": "NOVA-AI-DatasetIngest/1.0"})
-        with urllib_request.urlopen(req, timeout=15) as resp:
+        with safe_urlopen(req, timeout=15, allowed_hosts=ALLOWED_REMOTE_DOMAINS) as resp:
             raw_bytes = resp.read(2_000_000)
         text = raw_bytes.decode("utf-8", errors="replace")
 
