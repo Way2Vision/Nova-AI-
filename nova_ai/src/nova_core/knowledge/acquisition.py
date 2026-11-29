@@ -12,7 +12,7 @@ from urllib import request as urllib_request
 
 from nova_core.db.store import NovaStore
 from nova_core.memory.manager import MemoryManager
-from nova_core.tools.registry import _HTMLTextExtractor, _validate_public_http_url
+from nova_core.tools.registry import _HTMLTextExtractor, _validate_public_http_url, safe_urlopen
 
 TRUSTED_HIGH_DOMAINS = (
     ".gov",
@@ -90,7 +90,7 @@ class KnowledgeAcquisitionEngine:
                 safe_url,
                 headers={"User-Agent": "NOVA-AI-KnowledgeBot/1.0"},
             )
-            with urllib_request.urlopen(req, timeout=10) as resp:
+            with safe_urlopen(req, timeout=10) as resp:
                 raw_html = resp.read(350_000).decode("utf-8", errors="replace")
 
         parser = _HTMLTextExtractor()
