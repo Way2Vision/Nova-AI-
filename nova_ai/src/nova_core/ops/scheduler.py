@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -130,15 +132,81 @@ def promote_with_gate(
             "Promotion blocked: candidate model has not passed the independent evaluation gate."
         )
 
-    promoted = store.promote_model_version(checkpoint_path)
+    # Publish an immutable snapshot. Training workers continue writing to their
+    # candidate run; production inference must never observe a checkpoint changing
+    # underneath active users.
+    source_checkpoint = Path(checkpoint_path).resolve()
+    source_run_dir = source_checkpoint.parent.parent
+    source_tokenizer = Path(ver.get("tokenizer_path") or (source_run_dir / "tokenizer.json")).resolve()
+    if not source_checkpoint.is_file() or not source_tokenizer.is_file():
+        raise ValueError("Promotion blocked: candidate checkpoint or tokenizer is missing.")
+
+    release_id = f"published_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:8]}"
+    release_dir = (artifacts_dir / "runs" / release_id).resolve()
+    release_checkpoints = release_dir / "checkpoints"
+    release_checkpoints.mkdir(parents=True, exist_ok=False)
+    release_checkpoint = release_checkpoints / source_checkpoint.name
+    release_tokenizer = release_dir / "tokenizer.json"
+    shutil.copy2(source_checkpoint, release_checkpoint)
+    shutil.copy2(source_tokenizer, release_tokenizer)
+
+    release_manifest: dict[str, Any] = {}
+    if manifest_path.is_file():
+        release_manifest = dict(manifest)
+    release_manifest.update({
+        "run_id": release_id,
+        "release_id": release_id,
+        "model_name": ver.get("model_name", "NOVA AI"),
+        "dataset_id": dataset_id,
+        "dataset_owner_id": manifest.get("dataset_owner_id") or (
+            dataset_record.get("created_by") if dataset_id and dataset_id not in STARTER_DATASETS and dataset_record else None
+        ),
+        "source_checkpoint": str(source_checkpoint),
+        "checkpoint_path": str(release_checkpoint),
+        "tokenizer_path": str(release_tokenizer),
+        "published_by": user_id,
+        "evaluation_report_id": report["id"],
+        "evaluation_score": report["overall_score"],
+        "published_at": datetime.now(timezone.utc).isoformat(),
+        "immutable_release": True,
+    })
+    (release_dir / "run_manifest.json").write_text(
+        json.dumps(release_manifest, indent=2), encoding="utf-8"
+    )
+    store.upsert_model_version({
+        "model_name": ver.get("model_name", "NOVA AI"),
+        "checkpoint_path": str(release_checkpoint),
+        "tokenizer_path": str(release_tokenizer),
+        "train_type": ver.get("train_type", "pretrain"),
+        "step": int(ver.get("step", 0)),
+        "train_loss": ver.get("train_loss"),
+        "eval_score": report["overall_score"],
+        "eval_report_id": report["id"],
+        "status": "candidate",
+    })
+    promoted = store.promote_model_version(str(release_checkpoint))
     store.log_audit(
         user_id,
         "model:promote",
-        checkpoint_path,
+        str(release_checkpoint),
         "ok",
-        {"eval_score": report["overall_score"], "report_id": report["id"]},
+        {
+            "source_checkpoint": str(source_checkpoint),
+            "eval_score": report["overall_score"],
+            "report_id": report["id"],
+            "release_id": release_id,
+        },
     )
-    return {"promoted": promoted, "evaluation": report}
+    return {
+        "promoted": promoted,
+        "evaluation": report,
+        "release": {
+            "id": release_id,
+            "checkpoint_path": str(release_checkpoint),
+            "source_checkpoint": str(source_checkpoint),
+            "immutable": True,
+        },
+    }
 
 
 def run_scheduled_maintenance_cycle(
