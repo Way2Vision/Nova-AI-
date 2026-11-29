@@ -136,7 +136,7 @@ def run_scheduled_maintenance_cycle(
                     "model_name": f"{sft_res['model_name']}-pref",
                     "checkpoint_path": sft_res["latest_checkpoint"],
                     "tokenizer_path": sft_res["tokenizer_path"],
-                    "train_type": "preference_dpo_sft",
+                    "train_type": sft_res["train_type"],
                     "step": sft_res["cumulative_step"],
                     "train_loss": sft_res["latest_loss"],
                     "status": "candidate",
