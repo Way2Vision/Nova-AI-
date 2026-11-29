@@ -1,4 +1,5 @@
 """Regression tests for dataset provenance, SSRF redirects, and RPC authorization."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import socket
 import tempfile
@@ -174,6 +175,27 @@ class TestSecurityHardening(unittest.TestCase):
                 now=now + timedelta(minutes=10),
             )
             self.assertEqual(second["executed"], [])
+
+    def test_scheduled_task_claim_is_atomic_across_workers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = NovaStore(Path(tmp) / "nova.db")
+            user = store.create_user("atomic@nova.local", "Atomic", "secret123")
+            task = store.create_scheduled_task(
+                user_id=user["id"],
+                name="Atomic task",
+                interval_label="hourly",
+                tool_name="memory_tool",
+                tool_args={"action": "search", "query": "NOVA"},
+            )
+            now = datetime.now(timezone.utc)
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                claims = list(pool.map(
+                    lambda _index: store.claim_scheduled_task_run(
+                        task["id"], 3600, now
+                    ),
+                    range(8),
+                ))
+            self.assertEqual(sum(claims), 1)
 
     def test_checkpoint_activation_is_admin_only_and_path_confined(self):
         with tempfile.TemporaryDirectory() as tmp:
