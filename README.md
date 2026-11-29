@@ -1,0 +1,86 @@
+# NOVA AI
+
+NOVA AI is an independently controlled AI application with its own tokenizer, decoder-only Transformer, training and fine-tuning pipeline, inference runtime, retrieval, and internal tools. The core chat path does not call Gemini, OpenAI, Anthropic, or another hosted commercial LLM API.
+
+> **Honest capability note:** NOVA is an active foundation-model engineering project, not yet a ChatGPT-equivalent frontier model. The repository includes a small pure-Python CPU backend for end-to-end verification and a PyTorch backend intended for GPU-scale training. Model quality depends on licensed data, compute, training time, and held-out evaluation.
+
+## Repository layout
+
+- `src/` — React + TypeScript web application.
+- `server.ts` — Express API, authentication, SSE chat streaming, and Python worker bridge.
+- `nova_ai/src/nova_core/tokenizer/` — custom byte-level BPE tokenizer.
+- `nova_ai/src/nova_core/model/` — from-scratch decoder-only Transformer implementations.
+- `nova_ai/src/nova_core/train/` — pretraining, SFT, LoRA, and DPO.
+- `nova_ai/src/nova_core/inference/` — local providers and assistant routing.
+- `nova_ai/src/nova_core/knowledge/` and `memory/` — web ingestion, retrieval, and citations.
+- `nova_ai/src/nova_core/tools/` and `agent/` — internal tools and approval-gated task execution.
+- `nova_ai/tests/` — Python unit and integration tests.
+
+## Local development
+
+Requirements: Node.js 22+, Python 3.11+, and a supported PyTorch build for GPU training.
+
+1. Install the web dependencies:
+
+   ```bash
+   npm install
+   ```
+
+2. Set up the Python runtime:
+
+   ```bash
+   cd nova_ai
+   python -m venv .venv
+   # Windows PowerShell: .venv\\Scripts\\Activate.ps1
+   # macOS/Linux: source .venv/bin/activate
+   python -m pip install --upgrade pip
+   pip install -r requirements.txt
+   pip install -e .
+   cd ..
+   ```
+
+3. Configure the root environment:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   For production, set `NODE_ENV=production` and generate a unique `NOVA_SESSION_SECRET` with `openssl rand -hex 32`. Never commit real secrets.
+
+4. Start the app:
+
+   ```bash
+   npm run dev
+   ```
+
+   The Express API defaults to port 3000 and honors the hosting platform's `PORT` environment variable.
+
+## Train NOVA
+
+1. Sign in. The first registered account is assigned the initial administrator role; subsequent registrations are regular users.
+2. Open **Training Studio** and run the hardware feasibility check.
+3. Start with a small CPU-compatible configuration to verify the tokenizer, data pipeline, optimizer, checkpointing, and inference loop.
+4. Use a CUDA-capable PyTorch environment for larger configurations. Do not attempt 125M/350M/1B training on a small CPU instance.
+5. Use datasets only when you have confirmed their actual terms permit model training. The license field is a provenance declaration, not an automated legal verification.
+6. Run held-out evaluation before promoting a candidate. Promotion and rollback are administrator-only operations.
+
+## What is implemented vs. infrastructure-dependent
+
+Implemented in code: custom tokenizer and Transformer, CPU training path, PyTorch training path, instruction SFT, LoRA and DPO paths, checkpointing, evaluation reports, gated promotion, local retrieval, URL knowledge ingestion, citation metadata, tool execution, and chat UI.
+
+Requires real deployment resources or additional model weights: frontier-scale pretraining, large curated licensed corpora, GPU clusters, production-grade distributed training, dedicated vector database integration, and high-quality image/audio/video generation or understanding. The current procedural image/audio tools create simple local artifacts; they are not substitutes for trained diffusion, speech, or vision models.
+
+The primary application persistence layer currently uses SQLite with WAL. PostgreSQL/pgvector schema and container configuration are included as deployment groundwork; do not assume the runtime is using pgvector until a PostgreSQL store adapter is integrated and selected.
+
+## Verification
+
+From the repository root:
+
+```bash
+npm run lint
+npm run build
+cd nova_ai
+PYTHONPATH=src python -m unittest discover -s tests -v
+```
+
+The GitHub Actions workflow runs the web build/type-check and Python test suite on pushes and pull requests.
