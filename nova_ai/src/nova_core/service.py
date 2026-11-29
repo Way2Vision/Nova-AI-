@@ -656,6 +656,15 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
             run_eval_on_candidate=bool(payload.get("run_eval", True)),
         )
 
+    if action == "run_due_scheduled_tasks":
+        from nova_core.ops.scheduler import run_due_scheduled_tasks
+
+        return run_due_scheduled_tasks(
+            store=store,
+            memory=memory,
+            artifacts_dir=artifacts,
+        )
+
     # --- Tools & Workspace ---
     if action == "list_tools":
         return {"tools": tools.list_tools()}
