@@ -63,6 +63,11 @@ jobs:
         run: |
           pip install numpy pyyaml pydantic pytest
           pip install -e . --no-deps
+      - name: Compile all Python modules
+        working-directory: nova_ai
+        env:
+          PYTHONPATH: src
+        run: python -m compileall -q src
       - name: Run Python tests
         working-directory: nova_ai
         env:
