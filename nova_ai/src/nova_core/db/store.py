@@ -522,10 +522,30 @@ class NovaStore:
         backend: str,
         config: dict[str, Any],
         max_steps: int,
+        max_active_jobs: int | None = None,
+        max_active_per_user: int = 1,
     ) -> dict[str, Any]:
         jid = str(uuid.uuid4())
         now = _utc_now()
         with self._connect() as conn:
+            if max_active_jobs is not None:
+                if max_active_jobs < 1 or max_active_per_user < 1:
+                    raise ValueError("Training concurrency limits must be positive integers.")
+                conn.execute("BEGIN IMMEDIATE")
+                active_statuses = ("pending", "running", "paused")
+                placeholders = ",".join("?" for _ in active_statuses)
+                active_global = int(conn.execute(
+                    f"SELECT COUNT(*) FROM training_jobs WHERE status IN ({placeholders})",
+                    active_statuses,
+                ).fetchone()[0])
+                active_user = int(conn.execute(
+                    f"SELECT COUNT(*) FROM training_jobs WHERE user_id = ? AND status IN ({placeholders})",
+                    (user_id, *active_statuses),
+                ).fetchone()[0])
+                if active_user >= max_active_per_user:
+                    raise ValueError("You already have the maximum number of active training jobs.")
+                if active_global >= max_active_jobs:
+                    raise ValueError("NOVA has reached its active training-job capacity. Try again later.")
             conn.execute(
                 """
                 INSERT INTO training_jobs (
