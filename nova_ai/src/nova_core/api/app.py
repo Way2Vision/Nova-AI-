@@ -130,9 +130,13 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
             (item for item in versions if item.get("status") == "production"),
             None,
         )
-        ckpt = str(settings.get("production_checkpoint") or (production_version or {}).get("checkpoint_path") or "")
-        if not ckpt or (production_version and ckpt != production_version.get("checkpoint_path")):
-            raise HTTPException(status_code=503, detail="No valid published NOVA model is available.")
+        ckpt = str(settings.get("production_checkpoint") or "")
+        if not production_version or not production_version.get("checkpoint_path"):
+            raise HTTPException(status_code=503, detail="No published NOVA model is available.")
+        if not ckpt:
+            ckpt = str(production_version["checkpoint_path"])
+        if ckpt != production_version.get("checkpoint_path"):
+            raise HTTPException(status_code=503, detail="Published model registry and production pointer disagree.")
         runs_root = (artifacts / "runs").resolve()
         checkpoint_path = Path(ckpt).expanduser().resolve()
         try:
@@ -141,7 +145,7 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail="Published model path is invalid.") from exc
         if not checkpoint_path.is_file():
             raise HTTPException(status_code=503, detail="Published model checkpoint is missing.")
-        tok = str((production_version or {}).get("tokenizer_path") or settings.get("active_tokenizer") or "")
+        tok = str(production_version.get("tokenizer_path") or "")
         if not tok:
             tok = str(checkpoint_path.parent.parent / "tokenizer.json")
         tokenizer_path = Path(tok).expanduser().resolve()
