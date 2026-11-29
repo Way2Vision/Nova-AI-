@@ -295,7 +295,7 @@ class NovaStore:
         if role in {"admin", "user"}:
             assigned_role = role
         else:
-            production = os.environ.get("NODE_ENV", os.environ.get("NOVA_ENV", "")).lower() == "production"
+            production = any(os.environ.get(name, "").lower() == "production" for name in ("NODE_ENV", "NOVA_ENV"))
             if production:
                 bootstrap_email = os.environ.get("NOVA_BOOTSTRAP_ADMIN_EMAIL", "").strip().lower()
                 with self._connect() as conn:
