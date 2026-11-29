@@ -313,6 +313,9 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         m_cfg = ModelConfig(**payload["model_config"])
         t_cfg = TrainConfig(**payload["train_config"])
         t_cfg.validate_against_model(m_cfg)
+        backend = str(payload.get("backend", "auto"))
+        if backend not in {"auto", "torch", "pure"}:
+            raise ValueError("Training backend must be one of: auto, torch, pure.")
         from nova_core.hardware.probe import assess_training_feasibility
 
         feasibility = assess_training_feasibility(m_cfg, t_cfg)
@@ -332,7 +335,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
             run_name=t_cfg.run_name,
             model_name=m_cfg.model_name,
             dataset_id=payload.get("dataset_id", "nova_core_foundations"),
-            backend=payload.get("backend", "auto"),
+            backend=backend,
             config={"model": m_cfg.to_dict(), "train": t_cfg.to_dict()},
             max_steps=t_cfg.max_steps,
             max_active_jobs=(
