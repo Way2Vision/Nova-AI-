@@ -319,6 +319,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
             if not dataset_record or not dataset_record.get("training_eligible"):
                 raise ValueError("Dataset is missing, not approved for training, or unavailable.")
             dataset_owner = dataset_record.get("created_by")
+            dataset_owner_id = dataset_owner
             if dataset_owner and dataset_owner != user_id:
                 raise ValueError("Custom datasets can only be used to train by their owner.")
             if not dataset_owner and role != "admin":
@@ -525,6 +526,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         from nova_core.train.finetune import run_sft_finetune
 
         dataset_id = str(payload.get("dataset_id", "nova_chatgpt_omni_curriculum"))
+        dataset_owner_id = None
         if dataset_id not in STARTER_DATASETS:
             dataset_record = store.get_dataset_record(dataset_id)
             if not dataset_record or not dataset_record.get("training_eligible"):
@@ -589,6 +591,8 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
             "stage": "SFT",
             "dataset_id": dataset_id,
             "created_by": user_id,
+            "dataset_owner_id": dataset_owner_id,
+            "training_eligible": True,
             "steps_completed": summary["cumulative_step"],
             "latest_loss": summary["latest_loss"],
             "latest_val_loss": summary["latest_val_loss"],
@@ -837,6 +841,8 @@ def run_training_worker(job_id: str, resume: bool = False, repo_root: str | None
     m_cfg = ModelConfig(**cfg_blob["model"])
     t_cfg = TrainConfig(**cfg_blob["train"])
     run_dir = artifacts / "runs" / job_id
+    dataset_record = store.get_dataset_record(job["dataset_id"])
+    dataset_owner_id = dataset_record.get("created_by") if dataset_record else None
 
     store.update_training_job(job_id, status="running", error_message="")
 
@@ -865,6 +871,24 @@ def run_training_worker(job_id: str, resume: bool = False, repo_root: str | None
             resume_checkpoint=resume_ckpt,
             should_stop=check_signal,
             on_step=on_step,
+        )
+        manifest = {
+            "run_id": job_id,
+            "model_name": m_cfg.model_name,
+            "dataset_id": job["dataset_id"],
+            "created_by": job["user_id"],
+            "dataset_owner_id": dataset_owner_id,
+            "training_eligible": bool(dataset_record.get("training_eligible", True)) if dataset_record else True,
+            "steps_completed": summary.get("steps_completed", 0),
+            "latest_loss": summary.get("latest_loss"),
+            "latest_val_loss": summary.get("latest_val_loss"),
+            "checkpoint_path": summary.get("latest_checkpoint", ""),
+            "tokenizer_path": summary.get("tokenizer_path", ""),
+            "train_type": summary.get("train_type", "pretrain"),
+            "backend": job["backend"],
+        }
+        (run_dir / "run_manifest.json").write_text(
+            json.dumps(manifest, indent=2), encoding="utf-8"
         )
         store.update_training_job(
             job_id,
