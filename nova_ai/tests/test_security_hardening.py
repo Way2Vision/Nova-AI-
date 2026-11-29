@@ -288,16 +288,16 @@ class TestSecurityHardening(unittest.TestCase):
                     user_id=other["id"],
                 )
 
-            catalog = handle_rpc(
-                "list_dataset_catalog",
-                {"user_id": other["id"], "role": "user"},
-                repo_root=str(root),
-            )
-            self.assertNotIn("private_notes", {item["id"] for item in catalog["datasets"]})
+            with self.assertRaisesRegex(ValueError, "Admin role required"):
+                handle_rpc(
+                    "list_dataset_catalog",
+                    {"user_id": other["id"], "role": "user"},
+                    repo_root=str(root),
+                )
             with self.assertRaisesRegex(ValueError, "permission to preview"):
                 handle_rpc(
                     "preview_dataset",
-                    {"user_id": other["id"], "dataset_id": "private_notes"},
+                    {"user_id": other["id"], "role": "admin", "dataset_id": "private_notes"},
                     repo_root=str(root),
                 )
             with self.assertRaisesRegex(ValueError, "dataset owner"):
@@ -313,12 +313,8 @@ class TestSecurityHardening(unittest.TestCase):
                     repo_root=str(root),
                 )
             with self.assertRaisesRegex(ValueError, "dataset owner"):
-                handle_rpc(
-                    "delete_dataset",
-                    {"user_id": other["id"], "dataset_id": "private_notes"},
-                    repo_root=str(root),
-                )
-            self.assertTrue(registry.delete_custom_dataset("private_notes", user_id=owner["id"]))
+                registry.delete_custom_dataset("private_notes", user_id=other["id"], role="user")
+            self.assertTrue(registry.delete_custom_dataset("private_notes", user_id=owner["id"], role="user"))
 
     def test_private_custom_dataset_candidate_cannot_be_promoted_to_shared_model(self):
         with tempfile.TemporaryDirectory() as tmp:
