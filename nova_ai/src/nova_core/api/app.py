@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from nova_core.agent.orchestrator import AgentOrchestrator
 from nova_core.config.schema import load_model_config, load_train_config
+from nova_core.data.starter_corpus import STARTER_DATASETS
 from nova_core.db.store import NovaStore
 from nova_core.inference.provider import GenerationParams, load_provider_from_checkpoint
 from nova_core.memory.manager import MemoryManager
@@ -152,8 +153,58 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
         dataset_id: str = "nova_core_foundations",
         user: dict[str, Any] = Depends(require_user),
     ) -> dict[str, Any]:
-        m_cfg = load_model_config(root / model_config)
-        t_cfg = load_train_config(root / train_config)
+        production = any(
+            os.environ.get(name, "").lower() == "production"
+            for name in ("NODE_ENV", "NOVA_ENV")
+        )
+        if production and user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Only an administrator may start shared-model training.")
+
+        def config_file(raw: str, category: str) -> Path:
+            allowed_dir = (root / "configs" / category).resolve()
+            candidate = (root / raw).resolve()
+            try:
+                candidate.relative_to(allowed_dir)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Training config path is outside its approved directory.") from exc
+            if not candidate.is_file():
+                raise HTTPException(status_code=404, detail="Training config file was not found.")
+            return candidate
+
+        m_cfg = load_model_config(config_file(model_config, "model"))
+        t_cfg = load_train_config(config_file(train_config, "train"))
+        t_cfg.validate_against_model(m_cfg)
+
+        if dataset_id not in STARTER_DATASETS:
+            dataset_record = store.get_dataset_record(dataset_id)
+            if not dataset_record or not dataset_record.get("training_eligible"):
+                raise HTTPException(status_code=400, detail="Dataset is missing or not approved for training.")
+            dataset_owner = dataset_record.get("created_by")
+            if dataset_owner and dataset_owner != user["id"]:
+                raise HTTPException(status_code=403, detail="Only the dataset owner may train on this custom dataset.")
+            if not dataset_owner and user.get("role") != "admin":
+                raise HTTPException(status_code=403, detail="Administrator permission is required for system-owned datasets.")
+
+        from nova_core.hardware.probe import assess_training_feasibility
+
+        feasibility = assess_training_feasibility(m_cfg, t_cfg)
+        if not feasibility["feasible"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Training request exceeds detected hardware capacity: "
+                + "; ".join(feasibility.get("warnings", [])),
+            )
+        max_steps = int(os.environ.get("NOVA_MAX_TRAINING_STEPS", "10000"))
+        if t_cfg.max_steps > max_steps:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Training request exceeds NOVA_MAX_TRAINING_STEPS ({max_steps:,}).",
+            )
+
+        max_active_jobs = (
+            int(os.environ.get("NOVA_MAX_ACTIVE_TRAINING_JOBS", "1"))
+            if production else None
+        )
         job = store.create_training_job(
             user["id"],
             t_cfg.run_name,
@@ -162,9 +213,29 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
             "auto",
             {"model": m_cfg.to_dict(), "train": t_cfg.to_dict()},
             t_cfg.max_steps,
+            max_active_jobs=max_active_jobs,
         )
-        engine = TrainingEngine(m_cfg, t_cfg, artifacts / "runs" / job["id"])
+        run_dir = artifacts / "runs" / job["id"]
+        dataset_record = store.get_dataset_record(dataset_id)
+        dataset_owner_id = dataset_record.get("created_by") if dataset_record else None
+        engine = TrainingEngine(m_cfg, t_cfg, run_dir)
         summary = engine.run(dataset_id=dataset_id)
+        manifest = {
+            "run_id": job["id"],
+            "model_name": m_cfg.model_name,
+            "dataset_id": dataset_id,
+            "created_by": user["id"],
+            "dataset_owner_id": dataset_owner_id,
+            "training_eligible": bool(dataset_record.get("training_eligible", True)) if dataset_record else True,
+            "steps_completed": summary.get("steps_completed", 0),
+            "latest_loss": summary.get("latest_loss"),
+            "latest_val_loss": summary.get("latest_val_loss"),
+            "checkpoint_path": summary.get("latest_checkpoint", ""),
+            "tokenizer_path": summary.get("tokenizer_path", ""),
+            "train_type": summary.get("train_type", "pretrain"),
+            "backend": "auto",
+        }
+        (run_dir / "run_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         store.update_training_job(
             job["id"],
             status=summary["status"],
