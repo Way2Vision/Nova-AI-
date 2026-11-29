@@ -482,7 +482,7 @@ class ToolRegistry:
 
     def _tool_javascript_exec(self, _user_id: str, args: dict[str, Any]) -> dict[str, Any]:
         if (
-            os.environ.get("NODE_ENV", os.environ.get("NOVA_ENV", "")).lower() == "production"
+            any(os.environ.get(name, "").lower() == "production" for name in ("NODE_ENV", "NOVA_ENV"))
             and os.environ.get("NOVA_ALLOW_UNSANDBOXED_CODE_EXECUTION", "").lower() != "true"
         ):
             raise ToolExecutionError(
