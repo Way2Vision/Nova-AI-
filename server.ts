@@ -82,6 +82,14 @@ function rateLimit(maxHits: number, windowMs: number) {
   };
 }
 
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (req.authUser?.role !== 'admin') {
+    res.status(403).json({ error: 'Administrator access required.' });
+    return;
+  }
+  next();
+}
+
 async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   const auth = req.headers.authorization || '';
   if (!auth.startsWith('Bearer ')) {
@@ -460,7 +468,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/models/activate', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/models/activate', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(
         await callNovaRpc('select_checkpoint', {
@@ -475,7 +483,7 @@ async function createServer() {
     }
   });
 
-  app.get('/api/train/jobs', requireAuth, async (req: AuthedRequest, res) => {
+  app.get('/api/train/jobs', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(await callNovaRpc('list_training_jobs', {
         user_id: req.authUser!.id,
@@ -486,7 +494,7 @@ async function createServer() {
     }
   });
 
-  app.get('/api/train/jobs/:id', requireAuth, async (req: AuthedRequest, res) => {
+  app.get('/api/train/jobs/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(await callNovaRpc('get_training_job', {
         job_id: req.params.id,
@@ -498,7 +506,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/train/jobs', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/train/jobs', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       const created = await callNovaRpc('create_training_job', {
         user_id: req.authUser!.id,
@@ -516,7 +524,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/train/jobs/:id/control', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/train/jobs/:id/control', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       const signal = String(req.body?.signal || '');
       if (!['paused', 'stopped', 'running'].includes(signal)) {
@@ -708,7 +716,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/train/feasibility', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/train/feasibility', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(
         await callNovaRpc('check_training_feasibility', {
@@ -722,7 +730,7 @@ async function createServer() {
   });
 
   // --- Dataset Ingestion, Provenance, Preview & Deletion ---
-  app.get('/api/datasets', requireAuth, async (req: AuthedRequest, res) => {
+  app.get('/api/datasets', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(await callNovaRpc('list_dataset_catalog', {
         user_id: req.authUser!.id,
@@ -733,7 +741,7 @@ async function createServer() {
     }
   });
 
-  app.get('/api/datasets/:id/preview', requireAuth, async (req: AuthedRequest, res) => {
+  app.get('/api/datasets/:id/preview', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(await callNovaRpc('preview_dataset', {
         user_id: req.authUser!.id,
@@ -746,7 +754,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/datasets/ingest', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/datasets/ingest', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.status(201).json(
         await callNovaRpc('ingest_dataset_texts', {
@@ -764,7 +772,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/datasets/download', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/datasets/download', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.status(201).json(
         await callNovaRpc('ingest_dataset_url', {
@@ -781,7 +789,7 @@ async function createServer() {
     }
   });
 
-  app.delete('/api/datasets/:id', requireAuth, async (req: AuthedRequest, res) => {
+  app.delete('/api/datasets/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(
         await callNovaRpc('delete_dataset', {
@@ -796,7 +804,7 @@ async function createServer() {
   });
 
   // --- Supervised Instruction Fine-Tuning (SFT/LoRA) & Preference Feedback ---
-  app.post('/api/train/finetune', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/train/finetune', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.status(201).json(
         await callNovaRpc('run_sft_finetune', {
@@ -844,7 +852,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/feedback/tune', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/feedback/tune', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.status(201).json(
         await callNovaRpc('run_feedback_tuning', {
@@ -883,7 +891,7 @@ async function createServer() {
   });
 
   // --- Evaluation, Comparison, Gated Promotion & Rollback ---
-  app.get('/api/evals', requireAuth, async (req: AuthedRequest, res) => {
+  app.get('/api/evals', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(await callNovaRpc('list_evaluations', {
         user_id: req.authUser!.id,
@@ -894,7 +902,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/evals/run', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/evals/run', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.status(201).json(
         await callNovaRpc('run_evaluation', {
@@ -909,7 +917,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/evals/compare', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/evals/compare', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(
         await callNovaRpc('compare_evaluations', {
@@ -924,7 +932,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/models/promote', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/models/promote', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(
         await callNovaRpc('promote_model_version', {
@@ -939,7 +947,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/models/rollback', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/models/rollback', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(await callNovaRpc('rollback_model_version', {
         user_id: req.authUser!.id,
@@ -976,7 +984,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/schedules/run-cycle', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/schedules/run-cycle', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(
         await callNovaRpc('run_scheduled_cycle', {
