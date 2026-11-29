@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from nova_core.eval.evaluator import run_evaluation
 from nova_core.knowledge.acquisition import KnowledgeAcquisitionEngine
 from nova_core.memory.manager import MemoryManager
 from nova_core.train.finetune import prepare_preference_dataset, run_preference_tuning
+from nova_core.tools.registry import ToolRegistry
 
 
 def sync_model_versions_from_disk(artifacts_dir: Path, store: NovaStore) -> list[dict[str, Any]]:
@@ -151,10 +153,6 @@ def run_scheduled_maintenance_cycle(
                     artifacts_dir=artifacts_dir,
                 )
 
-    for task in store.list_scheduled_tasks(user_id):
-        if task.get("enabled"):
-            store.mark_scheduled_task_run(task["id"])
-
     store.log_audit(
         user_id,
         "scheduler:cycle",
@@ -167,3 +165,100 @@ def run_scheduled_maintenance_cycle(
         "preference_tuning": sft_res,
         "candidate_evaluation": eval_res,
     }
+
+
+
+def run_due_scheduled_tasks(
+    *,
+    store: NovaStore,
+    memory: MemoryManager,
+    artifacts_dir: Path,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Execute enabled user schedules when due; destructive tools remain approval-gated."""
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    current = current.astimezone(timezone.utc)
+    intervals = {
+        "hourly": timedelta(hours=1),
+        "daily": timedelta(days=1),
+        "weekly": timedelta(days=7),
+    }
+    tools = ToolRegistry(artifacts_dir / "workspace", store, memory)
+    executed: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+
+    for user in store.list_users():
+        user_id = str(user["id"])
+        for task in store.list_scheduled_tasks(user_id):
+            if not task.get("enabled"):
+                continue
+            interval = intervals.get(str(task.get("interval_label", "")).strip().lower())
+            if interval is None:
+                skipped.append({"task_id": task["id"], "reason": "unsupported_interval"})
+                continue
+            last_run_raw = task.get("last_run_at")
+            if last_run_raw:
+                try:
+                    last_run = datetime.fromisoformat(str(last_run_raw))
+                    if last_run.tzinfo is None:
+                        last_run = last_run.replace(tzinfo=timezone.utc)
+                    if current - last_run.astimezone(timezone.utc) < interval:
+                        continue
+                except (TypeError, ValueError):
+                    # An invalid timestamp is treated as due so the task can recover.
+                    pass
+
+            # Claim the run before execution to avoid repeated work after an exception.
+            store.mark_scheduled_task_run(task["id"])
+            try:
+                if task["tool_name"] == "continuous_learning_cycle":
+                    result = run_scheduled_maintenance_cycle(
+                        user_id=user_id,
+                        store=store,
+                        memory=memory,
+                        artifacts_dir=artifacts_dir,
+                        run_feedback_sft=True,
+                        run_eval_on_candidate=True,
+                    )
+                    status = "ok"
+                else:
+                    result = tools.execute(
+                        task["tool_name"],
+                        user_id,
+                        task.get("tool_args") or {},
+                        approved_destructive=False,
+                    )
+                    status = str(result.get("status", "error"))
+                store.log_audit(
+                    user_id,
+                    "scheduler:task",
+                    str(task["id"]),
+                    status,
+                    {"tool_name": task["tool_name"], "interval": task["interval_label"]},
+                )
+                executed.append({
+                    "task_id": task["id"],
+                    "user_id": user_id,
+                    "tool_name": task["tool_name"],
+                    "status": status,
+                    "result": result,
+                })
+            except Exception as exc:
+                store.log_audit(
+                    user_id,
+                    "scheduler:task",
+                    str(task["id"]),
+                    "error",
+                    {"tool_name": task["tool_name"], "error": str(exc)},
+                )
+                executed.append({
+                    "task_id": task["id"],
+                    "user_id": user_id,
+                    "tool_name": task["tool_name"],
+                    "status": "error",
+                    "error": str(exc),
+                })
+
+    return {"executed": executed, "skipped": skipped, "checked_at": current.isoformat()}
