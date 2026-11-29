@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: nova-ai
+    runtime: docker
+    plan: starter
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: nova-ai-data
+      mountPath: /app/nova_ai/artifacts
+      sizeGB: 10
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NOVA_ENV
+        value: production
+      - key: NOVA_SESSION_SECRET
+        generateValue: true
+      - key: NOVA_BOOTSTRAP_ADMIN_EMAIL
+        sync: false
+      - key: NOVA_SCHEDULER_ENABLED
+        value: "true"
+      - key: NOVA_ALLOW_UNSANDBOXED_CODE_EXECUTION
+        value: "false"
