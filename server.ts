@@ -174,7 +174,7 @@ interface RepoFileEntry {
 }
 
 function isSafeRepoExplorerPath(relativePath: string): boolean {
-  const parts = relativePath.replace(/\\\\/g, '/').split('/').filter(Boolean);
+  const parts = relativePath.replace(/\\/g, '/').split('/').filter(Boolean);
   if (parts.length === 0 || parts.some((part) => part === '.' || part === '..')) return false;
   if (parts.some((part) => part.startsWith('.env') && part !== '.env.example')) return false;
   if (parts.some((part) => ['artifacts', 'custom', '__pycache__', '.venv', '.git', '.pytest_cache'].includes(part))) return false;
@@ -959,7 +959,7 @@ async function createServer() {
       res.status(400).json({ error: 'Missing path parameter' });
       return;
     }
-    const normalized = requested.replace(/\\\\/g, '/');
+    const normalized = requested.replace(/\\/g, '/');
     if (!isSafeRepoExplorerPath(normalized)) {
       res.status(403).json({ error: 'This file is not available through the repository browser.' });
       return;
