@@ -75,6 +75,32 @@ def promote_with_gate(
     if not ver:
         raise ValueError(f"Checkpoint not registered: {checkpoint_path}")
 
+    # Private user-uploaded corpora may train personal candidates but cannot
+    # silently become part of the shared production model.
+    run_dir = Path(checkpoint_path).resolve().parent.parent
+    manifest_path = run_dir / "run_manifest.json"
+    dataset_id = ""
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            dataset_id = str(manifest.get("dataset_id", ""))
+        except Exception:
+            dataset_id = ""
+    if not dataset_id:
+        for job in store.list_training_jobs():
+            job_checkpoint = str(job.get("checkpoint_path", "") or "")
+            if job_checkpoint and Path(job_checkpoint).resolve() == Path(checkpoint_path).resolve():
+                dataset_id = str(job.get("dataset_id", ""))
+                break
+    if dataset_id:
+        dataset_record = store.get_dataset_record(dataset_id)
+        dataset_owner = dataset_record.get("created_by") if dataset_record else None
+        if dataset_owner and dataset_owner != user_id:
+            raise ValueError(
+                "Promotion blocked: this candidate was trained on another user's private dataset. "
+                "The dataset owner must explicitly transfer/share it before shared-model promotion."
+            )
+
     report_id = ver.get("eval_report_id") or ""
     report = store.get_evaluation_report(report_id) if report_id else None
     if not report and force_eval:
