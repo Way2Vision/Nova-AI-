@@ -2,6 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from urllib.request import Request
 
@@ -56,6 +57,22 @@ class TestSecurityHardening(unittest.TestCase):
                 {},
                 "https://attacker.example/payload",
             )
+
+    def test_production_admin_is_bootstrapped_by_configured_email_not_first_visitor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = NovaStore(Path(tmp) / "users.db")
+            with patch.dict(
+                "os.environ",
+                {
+                    "NODE_ENV": "production",
+                    "NOVA_BOOTSTRAP_ADMIN_EMAIL": "owner@nova.local",
+                },
+                clear=False,
+            ):
+                first = store.create_user("attacker@nova.local", "First Visitor", "secret123")
+                owner = store.create_user("owner@nova.local", "Owner", "secret123")
+            self.assertEqual(first["role"], "user")
+            self.assertEqual(owner["role"], "admin")
 
     def test_agent_cannot_bypass_separate_destructive_approval(self):
         with tempfile.TemporaryDirectory() as tmp:
