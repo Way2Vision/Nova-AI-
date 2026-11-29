@@ -14,7 +14,7 @@ from nova_core.data.starter_corpus import STARTER_DATASETS, get_dataset_texts
 from nova_core.db.store import NovaStore
 from nova_core.inference.provider import GenerationParams, load_provider_from_checkpoint
 from nova_core.memory.manager import MemoryManager
-from nova_core.tools.registry import ToolRegistry
+from nova_core.tools.registry import ToolRegistry, user_workspace_path
 from nova_core.train.engine import TrainingEngine
 
 
@@ -33,6 +33,9 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
     root, artifacts, store, memory, tools, agent = _paths(repo_root)
     user_id = str(payload.get("user_id") or "")
     role = str(payload.get("role") or "")
+    if user_id:
+        tools = ToolRegistry(user_workspace_path(artifacts / "workspace", user_id), store, memory)
+        agent = AgentOrchestrator(store, tools, memory)
 
     def require_admin() -> None:
         if role != "admin":
