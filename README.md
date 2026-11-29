@@ -57,7 +57,7 @@ Requirements: Node.js 22+, Python 3.11+, and a supported PyTorch build for GPU t
 
 ## Train NOVA
 
-1. Sign in. The first registered account is assigned the initial administrator role; subsequent registrations are regular users.
+1. Sign in. In local development, the first registered account becomes the initial administrator. In production, set `NOVA_BOOTSTRAP_ADMIN_EMAIL`; only that email can claim the initial administrator role, even if another visitor registers first.
 2. Open **Training Studio** and run the hardware feasibility check.
 3. Start with a small CPU-compatible configuration to verify the tokenizer, data pipeline, optimizer, checkpointing, and inference loop.
 4. Use a CUDA-capable PyTorch environment for larger configurations. Do not attempt 125M/350M/1B training on a small CPU instance.
@@ -70,7 +70,7 @@ Implemented in code: custom tokenizer and Transformer, CPU training path, PyTorc
 
 Requires real deployment resources or additional model weights: frontier-scale pretraining, large curated licensed corpora, GPU clusters, production-grade distributed training, dedicated vector database integration, and high-quality image/audio/video generation or understanding. The current procedural image/audio tools create simple local artifacts; they are not substitutes for trained diffusion, speech, or vision models.
 
-The primary application persistence layer currently uses SQLite with WAL. PostgreSQL/pgvector schema and container configuration are included as deployment groundwork; do not assume the runtime is using pgvector until a PostgreSQL store adapter is integrated and selected.
+Arbitrary Python/JavaScript subprocess execution is disabled in production by default because `python -I` and Node subprocesses are not OS-level sandboxes. Do not enable `NOVA_ALLOW_UNSANDBOXED_CODE_EXECUTION` on a public server; integrate a dedicated container/VM sandbox first.\n\nThe primary application persistence layer currently uses SQLite with WAL. PostgreSQL/pgvector schema and container configuration are included as deployment groundwork; do not assume the runtime is using pgvector until a PostgreSQL store adapter is integrated and selected.
 
 ## Verification
 
