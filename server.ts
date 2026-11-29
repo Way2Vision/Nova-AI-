@@ -199,6 +199,33 @@ async function collectRepoFiles(dir: string, relBase = ''): Promise<RepoFileEntr
   return files.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+let schedulerTickRunning = false;
+
+function startScheduledTaskRunner() {
+  if (process.env.NOVA_SCHEDULER_ENABLED === 'false') {
+    console.log('NOVA scheduled task runner is disabled by configuration.');
+    return;
+  }
+
+  const runDueTasks = async () => {
+    if (schedulerTickRunning) return;
+    schedulerTickRunning = true;
+    try {
+      const result = await callNovaRpc('run_due_scheduled_tasks');
+      const executed = Array.isArray(result.executed) ? result.executed.length : 0;
+      if (executed > 0) console.log(`NOVA scheduler executed ${executed} due task(s).`);
+    } catch (err) {
+      console.error('NOVA scheduled task runner failed:', err);
+    } finally {
+      schedulerTickRunning = false;
+    }
+  };
+
+  const timer = setInterval(() => { void runDueTasks(); }, 60_000);
+  timer.unref();
+  void runDueTasks();
+}
+
 async function createServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
@@ -1100,6 +1127,7 @@ except (ConfigValidationError, TypeError, KeyError, ValueError) as exc:
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`NOVA AI Full-Stack Server listening on http://0.0.0.0:${PORT}`);
+    startScheduledTaskRunner();
   });
 }
 
