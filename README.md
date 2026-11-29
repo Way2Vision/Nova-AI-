@@ -56,6 +56,7 @@ Requirements: Node.js 22+, Python 3.11+, and a supported PyTorch build for GPU t
    The Express API defaults to port 3000 and honors the hosting platform's `PORT` environment variable.
 
 - **Operational safeguards:** authenticated requests re-check current account/role state; scheduled jobs use atomic SQLite claims so multiple web replicas do not execute the same due task concurrently.
+- **Outbound network safety:** web and dataset fetches validate each redirect and pin DNS-resolved public IPs at connection time to reduce SSRF and DNS-rebinding risk.
 
 ## Deploy to Render
 
