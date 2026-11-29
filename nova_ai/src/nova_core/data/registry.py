@@ -56,7 +56,7 @@ _LICENSE_ALIASES = {
 
 def normalize_training_license(value: str) -> str:
     """Accept only exact known license identifiers or explicit common aliases."""
-    normalized = re.sub(r"\\s+", " ", str(value).strip().lower().replace("_", "-"))
+    normalized = re.sub(r"\s+", " ", str(value).strip().lower().replace("_", "-"))
     canonical = _LICENSE_ALIASES.get(normalized, normalized)
     if canonical not in ALLOWED_OPEN_LICENSES:
         raise ValueError(
