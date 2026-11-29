@@ -147,6 +147,18 @@ class TestMLOpsPipeline(unittest.TestCase):
         small_check = assess_training_feasibility(small_cfg, t_cfg, hw=cpu_hw)
         self.assertTrue(small_check["feasible"])
 
+        # CPU PyTorch is installed on Render, but it does not make RAM unlimited.
+        constrained_cpu_hw = {
+            **hw,
+            "torch_installed": True,
+            "cuda_available": False,
+            "mps_available": False,
+            "ram_avail_gb": 1.0,
+        }
+        large_cpu_check = assess_training_feasibility(big_cfg, t_cfg, hw=constrained_cpu_hw)
+        self.assertFalse(large_cpu_check["feasible"])
+        self.assertTrue(any("CPU training memory" in warning for warning in large_cpu_check["warnings"]))
+
     def test_sft_lora_and_consented_preference_tuning(self) -> None:
         cfg = ModelConfig(
             model_name="nova-sft-test",
