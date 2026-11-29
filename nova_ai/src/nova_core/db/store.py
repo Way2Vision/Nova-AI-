@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 import secrets
 import sqlite3
@@ -291,7 +292,23 @@ class NovaStore:
         if "@" not in clean_email or len(clean_email) < 5:
             raise ValueError("Valid email address is required.")
         pw_hash = hash_password(password)
-        assigned_role = role if role in {"admin", "user"} else ("user" if self.has_any_user() else "admin")
+        if role in {"admin", "user"}:
+            assigned_role = role
+        else:
+            production = os.environ.get("NODE_ENV", os.environ.get("NOVA_ENV", "")).lower() == "production"
+            if production:
+                bootstrap_email = os.environ.get("NOVA_BOOTSTRAP_ADMIN_EMAIL", "").strip().lower()
+                with self._connect() as conn:
+                    admin_exists = conn.execute(
+                        "SELECT 1 FROM users WHERE role = 'admin' LIMIT 1"
+                    ).fetchone() is not None
+                assigned_role = (
+                    "admin"
+                    if bootstrap_email and clean_email == bootstrap_email and not admin_exists
+                    else "user"
+                )
+            else:
+                assigned_role = "user" if self.has_any_user() else "admin"
         uid = str(uuid.uuid4())
         now = _utc_now()
         with self._connect() as conn:
