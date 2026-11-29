@@ -794,6 +794,7 @@ async function createServer() {
       res.status(201).json(
         await callNovaRpc('run_sft_finetune', {
           user_id: req.authUser!.id,
+          role: req.authUser!.role,
           base_checkpoint: req.body?.base_checkpoint ?? '',
           tokenizer_path: req.body?.tokenizer_path ?? '',
           dataset_id: req.body?.dataset_id ?? 'nova_chatgpt_omni_curriculum',
