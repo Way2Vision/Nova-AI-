@@ -138,6 +138,45 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
 
     # --- Models & Checkpoints ---
     if action == "list_models":
+        if role != "admin":
+            published_ckpt, published_tok = _resolve_published_checkpoint(artifacts, store)
+            production_version = next(
+                (item for item in store.list_model_versions() if item.get("status") == "production"),
+                None,
+            )
+            public_checkpoints = []
+            if published_ckpt:
+                run_dir = Path(published_ckpt).parent.parent
+                manifest_file = run_dir / "run_manifest.json"
+                manifest: dict[str, Any] = {}
+                if manifest_file.is_file():
+                    try:
+                        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+                    except Exception:
+                        manifest = {}
+                public_checkpoints.append({
+                    "path": published_ckpt,
+                    "tokenizer_path": published_tok,
+                    "job_id": run_dir.name,
+                    "model_name": str((production_version or {}).get("model_name") or manifest.get("model_name") or "NOVA AI"),
+                    "step": int((production_version or {}).get("step") or manifest.get("steps_completed", 0)),
+                    "latest_loss": (production_version or {}).get("train_loss", manifest.get("latest_loss")),
+                    "size_kb": round(Path(published_ckpt).stat().st_size / 1024.0, 1),
+                    "status": "production",
+                })
+            return {
+                "configs": [],
+                "checkpoints": public_checkpoints,
+                "datasets": {},
+                "dataset_catalog": [],
+                "versions": [production_version] if production_version else [],
+                "settings": {
+                    "production_checkpoint": published_ckpt,
+                    "active_checkpoint": published_ckpt,
+                    "active_tokenizer": published_tok,
+                },
+            }
+
         model_configs = []
         for p in sorted((root / "configs" / "model").glob("*.json")):
             cfg = load_model_config(p)
