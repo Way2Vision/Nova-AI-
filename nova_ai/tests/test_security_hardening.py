@@ -2,11 +2,14 @@
 from pathlib import Path
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from urllib.request import Request
 
 from nova_core.data.registry import normalize_training_license
 from nova_core.db.store import NovaStore
 from nova_core.service import handle_rpc
+from nova_core.memory.manager import MemoryManager
+from nova_core.ops.scheduler import run_due_scheduled_tasks
 from nova_core.tools.registry import ToolExecutionError, _PublicRedirectHandler, _validate_public_http_url
 
 
@@ -74,6 +77,39 @@ class TestSecurityHardening(unittest.TestCase):
             )
             self.assertEqual(result["task"]["status"], "waiting_approval")
             self.assertTrue((workspace / "remove-me.txt").exists())
+
+
+    def test_due_scheduler_executes_once_then_respects_interval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = NovaStore(root / "artifacts" / "nova.db")
+            user = store.create_user("schedule@nova.local", "Scheduler", "secret123")
+            store.create_scheduled_task(
+                user_id=user["id"],
+                name="Hourly memory lookup",
+                interval_label="hourly",
+                tool_name="memory_tool",
+                tool_args={"action": "search", "query": "NOVA"},
+            )
+            memory = MemoryManager(store)
+            now = datetime.now(timezone.utc)
+
+            first = run_due_scheduled_tasks(
+                store=store,
+                memory=memory,
+                artifacts_dir=root / "artifacts",
+                now=now,
+            )
+            self.assertEqual(len(first["executed"]), 1)
+            self.assertEqual(first["executed"][0]["status"], "ok")
+
+            second = run_due_scheduled_tasks(
+                store=store,
+                memory=memory,
+                artifacts_dir=root / "artifacts",
+                now=now + timedelta(minutes=10),
+            )
+            self.assertEqual(second["executed"], [])
 
     def test_checkpoint_activation_is_admin_only_and_path_confined(self):
         with tempfile.TemporaryDirectory() as tmp:
