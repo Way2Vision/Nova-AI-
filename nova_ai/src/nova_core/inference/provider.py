@@ -132,7 +132,11 @@ class LocalPyTorchProvider(ModelProvider):
 
         ckpt = torch.load(checkpoint_path, map_location=self.device, weights_only=False)
         model_cfg = ModelConfig(**ckpt["config"])
-        self.model = NovaTransformer(model_cfg).to(self.device)
+        lora_rank = int(ckpt.get("lora_rank", 0))
+        lora_alpha = float(ckpt.get("lora_alpha", max(1, lora_rank)))
+        self.model = NovaTransformer(
+            model_cfg, lora_rank=lora_rank, lora_alpha=lora_alpha
+        ).to(self.device)
         self.model.load_state_dict(ckpt["model_state_dict"])
         self.model.eval()
         self.step = int(ckpt.get("step", 0))
