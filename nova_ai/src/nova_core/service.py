@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import sys
 from typing import Any
@@ -521,16 +522,59 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
     if action == "run_sft_finetune":
         from nova_core.train.finetune import run_sft_finetune
 
-        base_ckpt = str(payload.get("base_checkpoint") or _resolve_active_checkpoint(artifacts, store)[0])
-        if not base_ckpt or not Path(base_ckpt).exists():
+        dataset_id = str(payload.get("dataset_id", "nova_chatgpt_omni_curriculum"))
+        if dataset_id not in STARTER_DATASETS:
+            dataset_record = store.get_dataset_record(dataset_id)
+            if not dataset_record or not dataset_record.get("training_eligible"):
+                raise ValueError("Dataset is missing, not approved for training, or unavailable.")
+            dataset_owner = dataset_record.get("created_by")
+            if dataset_owner and dataset_owner != user_id:
+                raise ValueError("Custom datasets can only be used for fine-tuning by their owner.")
+            if not dataset_owner and role != "admin":
+                raise ValueError("Only an administrator may use system-owned custom datasets.")
+
+        base_ckpt_raw = str(payload.get("base_checkpoint") or _resolve_active_checkpoint(artifacts, store)[0])
+        if not base_ckpt_raw:
             raise ValueError("No valid base checkpoint found for fine-tuning.")
-        tok_p = str(payload.get("tokenizer_path") or (Path(base_ckpt).parent.parent / "tokenizer.json"))
-        run_id = payload.get("run_name") or f"sft_{int(__import__('time').time())}"
-        out_dir = artifacts / "runs" / run_id
+        base_ckpt_path = resolve_checkpoint_path(base_ckpt_raw)
+        active_checkpoint = str(store.get_system_settings().get("active_checkpoint") or "")
+        owned_checkpoints = {
+            str(Path(job.get("checkpoint_path", "")).resolve())
+            for job in store.list_training_jobs(user_id)
+            if job.get("checkpoint_path")
+        }
+        if (
+            str(base_ckpt_path) != (str(Path(active_checkpoint).resolve()) if active_checkpoint else "")
+            and str(base_ckpt_path) not in owned_checkpoints
+            and role != "admin"
+        ):
+            raise ValueError("You may only fine-tune your own checkpoint or the active shared model.")
+
+        run_dir = base_ckpt_path.parent.parent.resolve()
+        tok_raw = str(payload.get("tokenizer_path") or (run_dir / "tokenizer.json"))
+        tok_path = Path(tok_raw).expanduser().resolve()
+        try:
+            tok_path.relative_to(run_dir)
+        except ValueError as exc:
+            raise ValueError("Tokenizer must be inside the selected checkpoint's model run directory.") from exc
+        if not tok_path.is_file():
+            raise ValueError("Tokenizer file does not exist.")
+
+        run_id = str(payload.get("run_name") or f"sft_{int(__import__('time').time())}")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", run_id):
+            raise ValueError("Fine-tuning run name must be 1-64 letters, digits, underscores, or hyphens.")
+        runs_root = (artifacts / "runs").resolve()
+        out_dir = (runs_root / run_id).resolve()
+        try:
+            out_dir.relative_to(runs_root)
+        except ValueError as exc:
+            raise ValueError("Fine-tuning output path must stay inside managed model runs.") from exc
+        if out_dir.exists():
+            raise ValueError("A model run with this name already exists.")
         summary = run_sft_finetune(
-            base_checkpoint=base_ckpt,
-            tokenizer_path=tok_p,
-            dataset_id=payload.get("dataset_id", "nova_chatgpt_omni_curriculum"),
+            base_checkpoint=str(base_ckpt_path),
+            tokenizer_path=str(tok_path),
+            dataset_id=dataset_id,
             output_dir=out_dir,
             steps=min(max(int(payload.get("steps", 6)), 1), 100),
             learning_rate=float(payload.get("learning_rate", 0.003)),
