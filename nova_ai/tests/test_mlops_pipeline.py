@@ -418,7 +418,7 @@ class TestMLOpsPipeline(unittest.TestCase):
             self.assertIn("model_overall_score", rep_b["metrics"])
             self.assertIn("assistant_overall_score", rep_b["metrics"])
             self.assertEqual(rep_b["overall_score"], rep_b["metrics"]["model_overall_score"])
-            self.assertGreaterEqual(rep_b["assistant_overall_score"], 80.0)
+            self.assertGreaterEqual(rep_b["metrics"]["assistant_overall_score"], 80.0)
             self.assertFalse(rep_b["passed_gate"])
 
             cmp_res = compare_evaluation_reports(rep_a, rep_b)
