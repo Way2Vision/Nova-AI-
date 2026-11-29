@@ -8,7 +8,7 @@ from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from urllib.request import Request
 
-from nova_core.data.registry import normalize_training_license
+from nova_core.data.registry import DatasetRegistry, normalize_training_license
 from nova_core.db.store import NovaStore
 from nova_core.config.schema import ModelConfig, TrainConfig
 from nova_core.service import handle_rpc
@@ -260,6 +260,71 @@ class TestSecurityHardening(unittest.TestCase):
                     second["id"], "third", "tiny", "starter", "pure", {}, 10,
                     max_active_jobs=1,
                 )
+
+    def test_custom_datasets_are_private_to_their_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "nova_ai"
+            store = NovaStore(root / "artifacts" / "nova.db")
+            owner = store.create_user("dataset-owner@nova.local", "Owner", "secret123")
+            other = store.create_user("dataset-other@nova.local", "Other", "secret123")
+            registry = DatasetRegistry(root, store)
+            registry.ingest_texts(
+                dataset_id="private_notes",
+                name="Private Notes",
+                raw_texts=["This private training record belongs to its uploader."],
+                source="User upload",
+                license_name="User-Owned",
+                user_id=owner["id"],
+            )
+
+            catalog = handle_rpc(
+                "list_dataset_catalog",
+                {"user_id": other["id"], "role": "user"},
+                repo_root=str(root),
+            )
+            self.assertNotIn("private_notes", {item["id"] for item in catalog["datasets"]})
+            with self.assertRaisesRegex(ValueError, "permission to preview"):
+                handle_rpc(
+                    "preview_dataset",
+                    {"user_id": other["id"], "dataset_id": "private_notes"},
+                    repo_root=str(root),
+                )
+            with self.assertRaisesRegex(ValueError, "dataset owner"):
+                handle_rpc(
+                    "delete_dataset",
+                    {"user_id": other["id"], "dataset_id": "private_notes"},
+                    repo_root=str(root),
+                )
+            self.assertTrue(registry.delete_custom_dataset("private_notes", user_id=owner["id"]))
+
+    def test_sft_run_name_cannot_escape_managed_runs_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "nova_ai"
+            artifacts = root / "artifacts"
+            run_dir = artifacts / "runs" / "base_model"
+            checkpoint = run_dir / "checkpoints" / "latest.nvckpt.json"
+            tokenizer = run_dir / "tokenizer.json"
+            checkpoint.parent.mkdir(parents=True)
+            checkpoint.write_text("{}", encoding="utf-8")
+            tokenizer.write_text("{}", encoding="utf-8")
+            store = NovaStore(artifacts / "nova.db")
+            admin = store.create_user("sft-admin@nova.local", "SFT Admin", "secret123")
+            store.update_system_settings({
+                "active_checkpoint": str(checkpoint),
+                "active_tokenizer": str(tokenizer),
+            })
+            with self.assertRaisesRegex(ValueError, "run name"):
+                handle_rpc(
+                    "run_sft_finetune",
+                    {
+                        "user_id": admin["id"],
+                        "role": "admin",
+                        "dataset_id": "nova_chatgpt_omni_curriculum",
+                        "run_name": "../escape",
+                    },
+                    repo_root=str(root),
+                )
+            self.assertFalse((artifacts / "escape").exists())
 
     def test_checkpoint_activation_is_admin_only_and_path_confined(self):
         with tempfile.TemporaryDirectory() as tmp:
