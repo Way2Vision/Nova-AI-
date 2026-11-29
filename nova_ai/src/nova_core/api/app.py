@@ -21,7 +21,7 @@ from nova_core.config.schema import load_model_config, load_train_config
 from nova_core.db.store import NovaStore
 from nova_core.inference.provider import GenerationParams, load_provider_from_checkpoint
 from nova_core.memory.manager import MemoryManager
-from nova_core.tools.registry import ToolRegistry
+from nova_core.tools.registry import ToolRegistry, user_workspace_path
 from nova_core.train.engine import TrainingEngine
 
 
@@ -113,7 +113,13 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/agent/tasks")
     def run_agent(body: AgentPayload, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
-        return agent.run_task(user["id"], body.goal)
+        user_tools = ToolRegistry(
+            user_workspace_path(artifacts / "workspace", user["id"]),
+            store,
+            memory,
+        )
+        user_agent = AgentOrchestrator(store, user_tools, memory)
+        return user_agent.run_task(user["id"], body.goal)
 
     @app.post("/api/v1/completions")
     def complete(body: ChatPayload, user: dict[str, Any] = Depends(require_user)) -> StreamingResponse:
