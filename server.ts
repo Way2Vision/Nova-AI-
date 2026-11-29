@@ -810,6 +810,7 @@ async function createServer() {
       res.status(201).json(
         await callNovaRpc('run_feedback_tuning', {
           user_id: req.authUser!.id,
+          role: req.authUser!.role,
           steps: req.body?.steps ?? 5,
         }),
       );
@@ -942,6 +943,7 @@ async function createServer() {
           user_id: req.authUser!.id,
           run_feedback_sft: req.body?.run_feedback_sft ?? true,
           run_eval: req.body?.run_eval ?? true,
+          role: req.authUser!.role,
         }),
       );
     } catch (err) {
