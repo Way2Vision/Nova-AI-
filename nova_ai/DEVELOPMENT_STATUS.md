@@ -44,6 +44,10 @@
 - Added per-account workspaces, scoped artifact downloads, training-job ownership checks, admin-only shared-model activation/promotion/rollback and feedback tuning, and production admin bootstrap by configured email.
 - Removed the request-level agent auto-approval bypass. Destructive agent actions require a separate approval action.
 - Added automatic due-source refresh and hourly/daily/weekly task execution from the Express service.
+- Pinned validated DNS addresses at the actual outbound socket connection to reduce DNS-rebinding SSRF risk; added a regression test.
+- Revalidate account existence and current role on each authenticated Express request.
+- Use atomic SQLite scheduled-task claims to prevent duplicate runs across multiple web-service replicas.
+- CI now builds the production Docker image and smoke-tests its HTTP health endpoint.
 - Removed the unused Gemini SDK dependency and stale Gemini API-key configuration.
 - Added a root README, Render Blueprint, combined Node/Python CPU-serving Dockerfile, and GitHub Actions checks.
 - Important limits: SQLite is the active store; retrieval uses term-frequency cosine features, not learned embeddings; the planner is rule-based; image/audio artifacts are procedural; large-scale GPU training and an OS-level code-execution sandbox remain separate work.
