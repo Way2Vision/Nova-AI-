@@ -125,14 +125,33 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
     @app.post("/api/v1/completions")
     def complete(body: ChatPayload, user: dict[str, Any] = Depends(require_user)) -> StreamingResponse:
         settings = store.get_system_settings()
-        ckpt = settings.get("active_checkpoint")
-        tok = settings.get("active_tokenizer")
-        if not ckpt or not Path(ckpt).exists():
-            raise HTTPException(
-                status_code=400,
-                detail="No trained NOVA checkpoint loaded. Train a model first in the Training Dashboard.",
-            )
-        provider = load_provider_from_checkpoint(ckpt, tok or None)
+        versions = store.list_model_versions()
+        production_version = next(
+            (item for item in versions if item.get("status") == "production"),
+            None,
+        )
+        ckpt = str(settings.get("production_checkpoint") or (production_version or {}).get("checkpoint_path") or "")
+        if not ckpt or (production_version and ckpt != production_version.get("checkpoint_path")):
+            raise HTTPException(status_code=503, detail="No valid published NOVA model is available.")
+        runs_root = (artifacts / "runs").resolve()
+        checkpoint_path = Path(ckpt).expanduser().resolve()
+        try:
+            checkpoint_path.relative_to(runs_root)
+        except ValueError as exc:
+            raise HTTPException(status_code=503, detail="Published model path is invalid.") from exc
+        if not checkpoint_path.is_file():
+            raise HTTPException(status_code=503, detail="Published model checkpoint is missing.")
+        tok = str((production_version or {}).get("tokenizer_path") or settings.get("active_tokenizer") or "")
+        if not tok:
+            tok = str(checkpoint_path.parent.parent / "tokenizer.json")
+        tokenizer_path = Path(tok).expanduser().resolve()
+        try:
+            tokenizer_path.relative_to(checkpoint_path.parent.parent.resolve())
+        except ValueError as exc:
+            raise HTTPException(status_code=503, detail="Published tokenizer path is invalid.") from exc
+        if not tokenizer_path.is_file():
+            raise HTTPException(status_code=503, detail="Published model tokenizer is missing.")
+        provider = load_provider_from_checkpoint(str(checkpoint_path), str(tokenizer_path))
 
         def token_stream():
             for chunk in provider.stream_completion(
@@ -153,12 +172,12 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
         dataset_id: str = "nova_core_foundations",
         user: dict[str, Any] = Depends(require_user),
     ) -> dict[str, Any]:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Only an administrator may train and publish NOVA models.")
         production = any(
             os.environ.get(name, "").lower() == "production"
             for name in ("NODE_ENV", "NOVA_ENV")
         )
-        if production and user.get("role") != "admin":
-            raise HTTPException(status_code=403, detail="Only an administrator may start shared-model training.")
 
         def config_file(raw: str, category: str) -> Path:
             allowed_dir = (root / "configs" / category).resolve()
