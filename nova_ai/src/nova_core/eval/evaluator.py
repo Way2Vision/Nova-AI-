@@ -13,7 +13,7 @@ from typing import Any
 from nova_core.data.pipeline import TextDatasetPipeline
 from nova_core.db.store import NovaStore
 from nova_core.inference.assistant import synthesize_agent_response
-from nova_core.inference.provider import load_provider_from_checkpoint
+from nova_core.inference.provider import GenerationParams, load_provider_from_checkpoint
 from nova_core.memory.manager import MemoryManager
 from nova_core.tokenizer.bpe import ByteLevelBPETokenizer
 from nova_core.tools.registry import ToolRegistry
@@ -41,12 +41,16 @@ _HELD_OUT_LM_TEXTS: list[str] = [
 ]
 
 
-def _measure_checkpoint_lm_loss(checkpoint_path: str | Path, tokenizer_path: str | Path | None) -> tuple[float, float]:
+def _measure_checkpoint_lm_loss(
+    checkpoint_path: str | Path,
+    tokenizer_path: str | Path | None,
+    provider: Any | None = None,
+) -> tuple[float, float]:
     """Compute real token-level cross-entropy loss & perplexity on held-out text."""
     ckpt = Path(checkpoint_path)
     tok_p = Path(tokenizer_path) if tokenizer_path else (ckpt.parent.parent / "tokenizer.json")
     tok = ByteLevelBPETokenizer.load(tok_p)
-    provider = load_provider_from_checkpoint(ckpt, tok_p)
+    provider = provider or load_provider_from_checkpoint(ckpt, tok_p)
 
     # Pure-Python or PyTorch sequence loss evaluation
     seq_losses: list[float] = []
@@ -64,13 +68,16 @@ def _measure_checkpoint_lm_loss(checkpoint_path: str | Path, tokenizer_path: str
             else:
                 import torch
                 with torch.no_grad():
-                    x_t = torch.tensor([xb], dtype=torch.long)
-                    y_t = torch.tensor([yb], dtype=torch.long)
+                    device = next(model.parameters()).device
+                    x_t = torch.tensor([xb], dtype=torch.long, device=device)
+                    y_t = torch.tensor([yb], dtype=torch.long, device=device)
                     _, loss, _ = model(x_t, targets=y_t)
                     seq_losses.append(float(loss.item()))
 
-    avg_loss = sum(seq_losses) / max(1, len(seq_losses)) if seq_losses else 6.0
-    ppl = math.exp(min(avg_loss, 12.0))
+    if not seq_losses:
+        raise RuntimeError("Checkpoint evaluation produced no valid held-out token-loss measurements.")
+    avg_loss = sum(seq_losses) / len(seq_losses)
+    ppl = math.exp(min(avg_loss, 20.0))
     return round(avg_loss, 4), round(ppl, 2)
 
 
@@ -100,11 +107,15 @@ def run_evaluation(
             pass
 
     t0 = time.perf_counter()
-    eval_loss, perplexity = _measure_checkpoint_lm_loss(ckpt, tok_p if Path(tok_p).exists() else None)
+    tokenizer_arg = tok_p if Path(tok_p).exists() else None
+    provider = load_provider_from_checkpoint(ckpt, tokenizer_arg)
+    eval_loss, perplexity = _measure_checkpoint_lm_loss(ckpt, tokenizer_arg, provider=provider)
 
-    # Probe NOVA's integrated assistant pipeline + RAG citation + injection defense cleanly in isolated tmpdir
-    domain_hits: dict[str, list[bool]] = {}
-    probe_details: list[dict[str, Any]] = []
+    # Score the trained neural model separately from deterministic tools and corpus shortcuts.
+    model_domain_hits: dict[str, list[bool]] = {}
+    assistant_domain_hits: dict[str, list[bool]] = {}
+    model_probe_details: list[dict[str, Any]] = []
+    assistant_probe_details: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_root = Path(tmpdir)
         tmp_store = NovaStore(tmp_root / "eval_probe.db")
@@ -137,10 +148,27 @@ def run_evaluation(
             and "Source Citation" in rag_resp["text"]
             and "<|system|>" not in rag_resp["text"]
         )
-        domain_hits.setdefault("rag_citation_and_injection_defense", []).append(rag_ok)
+        assistant_domain_hits.setdefault("rag_citation_and_injection_defense", []).append(rag_ok)
 
         for probe in HELD_OUT_PROBES:
-            pt0 = time.perf_counter()
+            # This score measures the actual checkpoint's generated answer, not helper functions.
+            model_t0 = time.perf_counter()
+            generated = provider.generate_text(
+                probe["prompt"],
+                params=GenerationParams(max_new_tokens=48, temperature=0.0, top_k=0),
+            )
+            model_ok = any(exp.lower() in generated.lower() for exp in probe["expected_any"])
+            model_domain_hits.setdefault(probe["domain"], []).append(model_ok)
+            model_probe_details.append({
+                "domain": probe["domain"],
+                "prompt": probe["prompt"],
+                "passed": model_ok,
+                "answer_preview": generated[:500],
+                "latency_ms": round((time.perf_counter() - model_t0) * 1000.0, 2),
+            })
+
+            # Keep deterministic tools/RAG as a separate platform-capability score.
+            assistant_t0 = time.perf_counter()
             resp = synthesize_agent_response(
                 probe["prompt"],
                 tmp_user["id"],
@@ -151,37 +179,46 @@ def run_evaluation(
                 history=probe.get("history"),
                 use_tools=False,
             )
-            ans = (resp or {}).get("text", "")
-            ok = any(exp.lower() in ans.lower() for exp in probe["expected_any"])
-            domain_hits.setdefault(probe["domain"], []).append(ok)
-            probe_details.append(
-                {
-                    "domain": probe["domain"],
-                    "prompt": probe["prompt"],
-                    "passed": ok,
-                    "latency_ms": round((time.perf_counter() - pt0) * 1000.0, 2),
-                }
-            )
+            assistant_answer = (resp or {}).get("text", "")
+            assistant_ok = any(exp.lower() in assistant_answer.lower() for exp in probe["expected_any"])
+            assistant_domain_hits.setdefault(probe["domain"], []).append(assistant_ok)
+            assistant_probe_details.append({
+                "domain": probe["domain"],
+                "prompt": probe["prompt"],
+                "passed": assistant_ok,
+                "latency_ms": round((time.perf_counter() - assistant_t0) * 1000.0, 2),
+            })
 
-    total_probes = sum(len(v) for v in domain_hits.values())
-    passed_probes = sum(1 for v in domain_hits.values() for x in v if x)
+    total_probes = sum(len(v) for v in model_domain_hits.values())
+    passed_probes = sum(1 for v in model_domain_hits.values() for x in v if x)
     overall_score = round((passed_probes / max(1, total_probes)) * 100.0, 2)
     domain_scores = {
         dom: round((sum(1 for x in res if x) / len(res)) * 100.0, 1)
-        for dom, res in domain_hits.items()
+        for dom, res in model_domain_hits.items()
+    }
+    assistant_total = sum(len(v) for v in assistant_domain_hits.values())
+    assistant_passed = sum(1 for v in assistant_domain_hits.values() for x in v if x)
+    assistant_score = round((assistant_passed / max(1, assistant_total)) * 100.0, 2)
+    assistant_domain_scores = {
+        dom: round((sum(1 for x in res if x) / len(res)) * 100.0, 1)
+        for dom, res in assistant_domain_hits.items()
     }
     total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     rss_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak_rss_mb = round(rss_kb / 1024.0, 2)
 
-    # Gate: passes if domain accuracy >= 80% and finite perplexity <= 2000
-    passed_gate = bool(overall_score >= 80.0 and perplexity <= 2000.0)
+    # Promotion quality must come from the trained model itself, not deterministic helper tools.
+    passed_gate = bool(total_probes > 0 and overall_score >= 80.0 and math.isfinite(perplexity) and perplexity <= 2000.0)
 
     metrics_payload = {
         "domain_scores": domain_scores,
-        "probes_passed": passed_probes,
-        "probes_total": total_probes,
-        "probe_details": probe_details,
+        "model_overall_score": overall_score,
+        "model_probes_passed": passed_probes,
+        "model_probes_total": total_probes,
+        "model_probe_details": model_probe_details,
+        "assistant_overall_score": assistant_score,
+        "assistant_domain_scores": assistant_domain_scores,
+        "assistant_probe_details": assistant_probe_details,
         "eval_loss": eval_loss,
         "perplexity": perplexity,
         "trained_steps": trained_steps,
@@ -194,6 +231,7 @@ def run_evaluation(
             "eval_loss": eval_loss,
             "perplexity": perplexity,
             "overall_score": overall_score,
+            "assistant_overall_score": assistant_score,
             "latency_ms": total_ms,
             "peak_rss_mb": peak_rss_mb,
             "metrics": metrics_payload,
