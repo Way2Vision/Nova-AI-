@@ -179,7 +179,7 @@ function isSafeRepoExplorerPath(relativePath: string): boolean {
   if (parts.some((part) => part.startsWith('.env') && part !== '.env.example')) return false;
   if (parts.some((part) => ['artifacts', 'custom', '__pycache__', '.venv', '.git', '.pytest_cache'].includes(part))) return false;
   const base = parts[parts.length - 1].toLowerCase();
-  return !/\\.(?:db|sqlite(?:3)?|pt|pth|ckpt|pem|key|p12|pfx|log)$/i.test(base);
+  return !/\.(?:db|sqlite(?:3)?|pt|pth|ckpt|pem|key|p12|pfx|log)$/i.test(base);
 }
 
 async function collectRepoFiles(dir: string, relBase = ''): Promise<RepoFileEntry[]> {
@@ -977,7 +977,7 @@ async function createServer() {
         return;
       }
       const content = await fs.readFile(resolved, 'utf-8');
-      res.json({ path: normalized, lines: content.split('\\n').length, bytes: Buffer.byteLength(content, 'utf-8'), content });
+      res.json({ path: normalized, lines: content.split('\n').length, bytes: Buffer.byteLength(content, 'utf-8'), content });
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'File not found' });
     }
