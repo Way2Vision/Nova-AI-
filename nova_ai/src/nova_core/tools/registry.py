@@ -87,28 +87,55 @@ def _validate_public_http_url(raw_url: str) -> str:
     if parsed.scheme not in {"http", "https"}:
         raise ToolExecutionError("Only http:// and https:// URLs are permitted.")
     host = parsed.hostname
-    if not host:
-        raise ToolExecutionError("URL missing hostname.")
-    if host.lower() in {"localhost", "localhost.localdomain"}:
+    if not host or parsed.username is not None or parsed.password is not None:
+        raise ToolExecutionError("URL must contain a hostname and must not include credentials.")
+    if host.lower().rstrip(".") in {"localhost", "localhost.localdomain"}:
         raise ToolExecutionError("Access to localhost is blocked.")
-
     try:
-        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
-    except socket.gaierror as exc:
-        raise ToolExecutionError(f"DNS resolution failed for {host}: {exc}") from exc
-
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, ValueError) as exc:
+        raise ToolExecutionError(f"DNS resolution failed or URL port is invalid for {host}: {exc}") from exc
+    if not infos:
+        raise ToolExecutionError(f"DNS returned no addresses for {host}.")
     for info in infos:
-        ip_str = info[4][0]
+        ip_str = info[4][0].split("%", 1)[0]
         ip_obj = ipaddress.ip_address(ip_str)
-        if (
-            ip_obj.is_private
-            or ip_obj.is_loopback
-            or ip_obj.is_link_local
-            or ip_obj.is_reserved
-            or ip_obj.is_multicast
-        ):
+        if not ip_obj.is_global:
             raise ToolExecutionError(f"Blocked non-public IP target ({ip_str}).")
     return raw_url.strip()
+
+
+class _PublicRedirectHandler(urllib_request.HTTPRedirectHandler):
+    """Revalidate every redirect target so public URLs cannot redirect into private networks."""
+
+    def __init__(self, allowed_hosts: tuple[str, ...] | None = None) -> None:
+        super().__init__()
+        self.allowed_hosts = allowed_hosts
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        target = _validate_public_http_url(newurl)
+        parsed = urllib_parse.urlparse(target)
+        target_host = (parsed.hostname or "").lower().rstrip(".")
+        if self.allowed_hosts and not any(
+            target_host == domain or target_host.endswith("." + domain)
+            for domain in self.allowed_hosts
+        ):
+            raise ToolExecutionError(f"Redirect host '{target_host}' is not on the permitted host allowlist.")
+        if urllib_parse.urlparse(req.full_url).scheme == "https" and parsed.scheme != "https":
+            raise ToolExecutionError("HTTPS-to-HTTP redirects are blocked.")
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def safe_urlopen(
+    request: Any,
+    *,
+    timeout: int = 8,
+    allowed_hosts: tuple[str, ...] | None = None,
+) -> Any:
+    """Open a public URL while validating each HTTP redirect before following it."""
+    opener = urllib_request.build_opener(_PublicRedirectHandler(allowed_hosts))
+    return opener.open(request, timeout=timeout)
 
 
 @dataclass(frozen=True, slots=True)
@@ -697,7 +724,7 @@ class ToolRegistry:
                 safe_url,
                 headers={"User-Agent": "NOVA-AI-Research/1.0"},
             )
-            with urllib_request.urlopen(req, timeout=8) as resp:
+            with safe_urlopen(req, timeout=8) as resp:
                 raw_html = resp.read(256_000).decode("utf-8", errors="replace")
             parser = _HTMLTextExtractor()
             parser.feed(raw_html)
@@ -715,7 +742,7 @@ class ToolRegistry:
                 search_url,
                 headers={"User-Agent": "NOVA-AI-Research/1.0"},
             )
-            with urllib_request.urlopen(req, timeout=8) as resp:
+            with safe_urlopen(req, timeout=8) as resp:
                 html_doc = resp.read(256_000).decode("utf-8", errors="replace")
             parser = _HTMLTextExtractor()
             parser.feed(html_doc)
