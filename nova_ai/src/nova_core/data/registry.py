@@ -207,6 +207,9 @@ class DatasetRegistry:
             raise ValueError("Dataset ID must contain alphanumeric characters.")
         if safe_id in STARTER_DATASETS:
             raise ValueError(f"Cannot overwrite built-in dataset '{safe_id}'. Use a new dataset ID.")
+        existing = self.store.get_dataset_record(safe_id)
+        if existing and existing.get("created_by") != user_id:
+            raise ValueError("A custom dataset ID is already owned by another account and cannot be overwritten.")
 
         canonical_license = normalize_training_license(license_name)
 
