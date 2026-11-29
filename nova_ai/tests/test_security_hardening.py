@@ -405,6 +405,37 @@ class TestSecurityHardening(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Admin role required"):
                         handle_rpc(action, args, repo_root=str(root))
 
+    def test_candidate_cannot_be_promoted_while_training_job_is_active(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "nova_ai"
+            artifacts = root / "artifacts"
+            store = NovaStore(artifacts / "nova.db")
+            admin = store.create_user("active-job-admin@nova.local", "Admin", "secret123")
+            job = store.create_training_job(
+                admin["id"], "active-candidate", "NOVA Candidate",
+                "nova_basic_conversations", "pure", {}, 100,
+            )
+            run_dir = artifacts / "runs" / job["id"]
+            checkpoint = run_dir / "checkpoints" / "latest.nvckpt.json"
+            tokenizer = run_dir / "tokenizer.json"
+            checkpoint.parent.mkdir(parents=True)
+            checkpoint.write_text("in-progress checkpoint", encoding="utf-8")
+            tokenizer.write_text("in-progress tokenizer", encoding="utf-8")
+            store.update_training_job(
+                job["id"],
+                status="running",
+                checkpoint_path=str(checkpoint),
+                tokenizer_path=str(tokenizer),
+            )
+            with self.assertRaisesRegex(ValueError, "must finish successfully"):
+                promote_with_gate(
+                    store=store,
+                    checkpoint_path=str(checkpoint),
+                    user_id=admin["id"],
+                    artifacts_dir=artifacts,
+                    force_eval=False,
+                )
+
     def test_promotion_publishes_an_immutable_checkpoint_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "nova_ai"
