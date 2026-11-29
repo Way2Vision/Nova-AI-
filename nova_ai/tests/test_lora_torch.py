@@ -69,6 +69,25 @@ class TestNovaLoRA(unittest.TestCase):
         for key, value in model.state_dict().items():
             self.assertTrue(torch.equal(value, clone.state_dict()[key]), key)
 
+    def test_dpo_objective_is_finite_and_backpropagates(self):
+        from nova_core.train.finetune import _dpo_pair_loss
+
+        policy_chosen = torch.tensor([-2.0], requires_grad=True)
+        policy_rejected = torch.tensor([-4.0], requires_grad=True)
+        reference_chosen = torch.tensor([-3.0])
+        reference_rejected = torch.tensor([-3.5])
+        loss = _dpo_pair_loss(
+            policy_chosen, policy_rejected,
+            reference_chosen, reference_rejected,
+            beta=0.1,
+        )
+        self.assertTrue(torch.isfinite(loss).item())
+        loss.backward()
+        self.assertIsNotNone(policy_chosen.grad)
+        self.assertIsNotNone(policy_rejected.grad)
+        self.assertLess(float(policy_chosen.grad.item()), 0.0)
+        self.assertGreater(float(policy_rejected.grad.item()), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
