@@ -496,6 +496,7 @@ async function createServer() {
     try {
       const created = await callNovaRpc('create_training_job', {
         user_id: req.authUser!.id,
+        role: req.authUser!.role,
         model_config: req.body?.model_config,
         train_config: req.body?.train_config,
         dataset_id: req.body?.dataset_id ?? 'nova_core_foundations',
