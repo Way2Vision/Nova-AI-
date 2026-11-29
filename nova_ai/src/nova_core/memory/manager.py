@@ -1,4 +1,4 @@
-"""Short-term, long-term, and semantic knowledge-base memory manager."""
+"""Short-term, long-term, and term-based knowledge retrieval manager."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ PII_PATTERNS = (
 
 
 def text_to_tf_vector(text: str) -> dict[str, float]:
-    """Compute normalized hybrid word + subword TF vector for semantic cosine search."""
+    """Compute normalized word and subword term-frequency features for lexical cosine retrieval."""
     words = [t.lower() for t in TOKEN_RE.findall(text)]
     if not words:
         return {}
@@ -59,7 +59,7 @@ def chunk_document(text: str, chunk_size: int = 450, overlap: int = 80) -> list[
 
 
 class MemoryManager:
-    """Manages short-term context, user-approved long-term memories, and knowledge documents."""
+    """Manages short-term context, user-approved long-term memories, and term-indexed knowledge documents."""
 
     def __init__(self, store: NovaStore) -> None:
         self.store = store
