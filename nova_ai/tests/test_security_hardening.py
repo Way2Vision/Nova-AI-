@@ -294,10 +294,16 @@ class TestSecurityHardening(unittest.TestCase):
                     {"user_id": other["id"], "role": "user"},
                     repo_root=str(root),
                 )
-            with self.assertRaisesRegex(ValueError, "permission to preview"):
+            with self.assertRaisesRegex(ValueError, "Admin role required"):
                 handle_rpc(
                     "preview_dataset",
-                    {"user_id": other["id"], "role": "admin", "dataset_id": "private_notes"},
+                    {"user_id": other["id"], "role": "user", "dataset_id": "private_notes"},
+                    repo_root=str(root),
+                )
+            with self.assertRaisesRegex(ValueError, "Admin role required"):
+                handle_rpc(
+                    "delete_dataset",
+                    {"user_id": other["id"], "role": "user", "dataset_id": "private_notes"},
                     repo_root=str(root),
                 )
             with self.assertRaisesRegex(ValueError, "dataset owner"):
