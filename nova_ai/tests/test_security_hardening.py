@@ -11,7 +11,7 @@ from nova_core.db.store import NovaStore
 from nova_core.service import handle_rpc
 from nova_core.memory.manager import MemoryManager
 from nova_core.ops.scheduler import run_due_scheduled_tasks
-from nova_core.tools.registry import ToolExecutionError, _PublicRedirectHandler, _validate_public_http_url
+from nova_core.tools.registry import ToolExecutionError, ToolRegistry, _PublicRedirectHandler, _validate_public_http_url
 
 
 class TestSecurityHardening(unittest.TestCase):
@@ -95,6 +95,21 @@ class TestSecurityHardening(unittest.TestCase):
             self.assertEqual(result["task"]["status"], "waiting_approval")
             self.assertTrue((workspace / "remove-me.txt").exists())
 
+
+    def test_code_execution_fails_closed_in_production(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = NovaStore(root / "nova.db")
+            user = store.create_user("secure@nova.local", "Secure", "secret123")
+            tools = ToolRegistry(root / "workspace", store, MemoryManager(store))
+            with patch.dict("os.environ", {"NODE_ENV": "production"}, clear=False):
+                result = tools.execute(
+                    "python_exec",
+                    user["id"],
+                    {"code": "print('must not run')"},
+                )
+            self.assertEqual(result["status"], "error")
+            self.assertIn("not an OS-level sandbox", result["error"])
 
     def test_due_scheduler_executes_once_then_respects_interval(self):
         with tempfile.TemporaryDirectory() as tmp:
