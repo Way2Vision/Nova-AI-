@@ -212,6 +212,8 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
 
     if action == "select_checkpoint":
         require_admin()
+        if any(os.environ.get(name, "").lower() == "production" for name in ("NODE_ENV", "NOVA_ENV")):
+            raise ValueError("Direct checkpoint selection is disabled in production. Run evaluation and use the gated promotion action.")
         ckpt = resolve_checkpoint_path(str(payload.get("checkpoint_path", "")))
         run_dir = ckpt.parent.parent.resolve()
         tok_raw = str(payload.get("tokenizer_path", "")).strip()
@@ -873,7 +875,12 @@ def run_training_worker(job_id: str, resume: bool = False, repo_root: str | None
         # Automatically activate the newly trained checkpoint if none is active yet
         settings = store.get_system_settings()
         owner = store.get_user_by_id(job["user_id"])
-        if not settings.get("active_checkpoint") and owner and owner.get("role") == "admin":
+        if (
+            not settings.get("active_checkpoint")
+            and owner
+            and owner.get("role") == "admin"
+            and not any(os.environ.get(name, "").lower() == "production" for name in ("NODE_ENV", "NOVA_ENV"))
+        ):
             store.update_system_settings(
                 {
                     "active_checkpoint": summary["latest_checkpoint"],
