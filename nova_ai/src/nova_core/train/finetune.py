@@ -26,35 +26,6 @@ def format_sft_example(prompt: str, response: str, system: str = "") -> str:
     return f"{sys_part}<|user|>{prompt.strip()}<|eos|><|assistant|>{response.strip()}<|eos|>"
 
 
-def _project_lora_grads_and_step(
-    model: PureNovaTransformer,
-    grads: dict[str, Any],
-    rank: int,
-    lr: float,
-) -> float:
-    """
-    Apply low-rank LoRA-constrained gradient step targeting attention Wq/Wv/Wo projections
-    and LM head norm, preserving pre-trained FFN and embedding knowledge.
-    """
-    sq_sum = 0.0
-    for l_idx, layer in enumerate(model.params["layers"]):
-        lg = grads["layers"][l_idx]
-        for key in ("wq", "wv", "wo"):
-            mat = layer[key]
-            g_mat = lg[key]
-            rows = len(mat)
-            cols = len(mat[0])
-            r_eff = min(rank, rows, cols)
-            # Low-rank SVD-like rank-r subspace projection via strided block basis
-            for i in range(rows):
-                for j in range(cols):
-                    if (i + j) % max(1, (min(rows, cols) // r_eff)) == 0:
-                        g_val = g_mat[i][j]
-                        sq_sum += g_val * g_val
-                        mat[i][j] -= lr * max(-1.0, min(1.0, g_val))
-    return math.sqrt(sq_sum)
-
-
 def run_sft_finetune(
     *,
     base_checkpoint: str | Path,
@@ -85,6 +56,13 @@ def run_sft_finetune(
     split = pipeline.prepare(texts, tok)
 
     ckpt_path = Path(base_checkpoint)
+    if use_lora and not str(ckpt_path).endswith(".pt"):
+        raise RuntimeError(
+            "True low-rank LoRA adapters require the PyTorch backend. "
+            "Use a .pt checkpoint, or set use_lora=False for full SFT on the pure-Python CPU backend."
+        )
+    if use_lora and lora_rank < 1:
+        raise ValueError("lora_rank must be at least 1 when use_lora=True.")
     if str(ckpt_path).endswith(".pt"):
         return _run_sft_torch(
             base_checkpoint=ckpt_path,
@@ -123,10 +101,7 @@ def run_sft_finetune(
             loss_acc += model.loss_and_backward(xb[b_idx], yb[b_idx], grads, loss_scale=0.5)
         avg_loss = loss_acc / 2.0
 
-        if use_lora:
-            gnorm = _project_lora_grads_and_step(model, grads, rank=lora_rank, lr=lr)
-        else:
-            gnorm = model.step_adamw(grads, lr=lr, weight_decay=0.01, grad_clip=1.0)
+        gnorm = model.step_adamw(grads, lr=lr, weight_decay=0.01, grad_clip=1.0)
 
         v_loss: float | None = None
         if s == 1 or s == steps or s % max(2, steps // 3) == 0:
@@ -192,12 +167,26 @@ def _run_sft_torch(
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ckpt = torch.load(base_checkpoint, map_location=device, weights_only=False)
     cfg = ModelConfig(**ckpt["config"])
-    model = NovaTransformer(cfg).to(device)
-    model.load_state_dict(ckpt["model_state_dict"])
+    model = NovaTransformer(
+        cfg,
+        lora_rank=lora_rank if use_lora else 0,
+        lora_alpha=float(2 * lora_rank) if use_lora else None,
+    ).to(device)
+    incompatible = model.load_state_dict(ckpt["model_state_dict"], strict=False)
+    unexpected = list(incompatible.unexpected_keys)
+    missing_non_adapter = [key for key in incompatible.missing_keys if ".lora_" not in key]
+    if unexpected or missing_non_adapter:
+        raise ValueError(
+            "Base checkpoint is incompatible with this model. "
+            f"Unexpected keys: {unexpected}; missing non-adapter keys: {missing_non_adapter}"
+        )
 
     if use_lora:
         for name, param in model.named_parameters():
-            param.requires_grad = any(k in name for k in ("q_proj", "v_proj", "o_proj", "lm_head"))
+            param.requires_grad = ".lora_" in name
+        trainable = [name for name, param in model.named_parameters() if param.requires_grad]
+        if not trainable:
+            raise RuntimeError("No LoRA adapter parameters were created; refusing to run a no-op fine-tune.")
 
     optimizer = torch.optim.AdamW(
         [p for p in model.parameters() if p.requires_grad],
@@ -259,6 +248,7 @@ def _run_sft_torch(
         "dataset_id": dataset_id,
         "train_type": "lora_sft" if use_lora else "full_sft",
         "lora_rank": lora_rank if use_lora else 0,
+        "lora_alpha": float(2 * lora_rank) if use_lora else 0.0,
         "history": history,
         "backend": "torch",
     }
@@ -332,6 +322,7 @@ def run_preference_tuning(
             "No consented helpful/corrected feedback examples available yet. Submit consented feedback in Chat first."
         )
 
+    is_torch_checkpoint = str(base_checkpoint).endswith(".pt")
     summary = run_sft_finetune(
         base_checkpoint=base_checkpoint,
         tokenizer_path=tokenizer_path,
@@ -340,7 +331,7 @@ def run_preference_tuning(
         output_dir=output_dir,
         steps=steps,
         learning_rate=learning_rate,
-        use_lora=True,
+        use_lora=is_torch_checkpoint,
         lora_rank=4,
     )
     for fid in prep["feedback_ids"]:
@@ -348,7 +339,8 @@ def run_preference_tuning(
 
     return {
         **summary,
-        "train_type": "preference_dpo_sft",
+        "train_type": "consented_feedback_sft_lora" if is_torch_checkpoint else "consented_feedback_sft_full",
         "consented_examples_used": len(prep["sft_docs"]),
-        "dpo_contrastive_pairs": len(prep["dpo_pairs"]),
+        "preference_pairs_detected_not_optimized": len(prep["dpo_pairs"]),
+        "preference_optimization": "not_run",
     }
