@@ -134,7 +134,15 @@ def safe_urlopen(
     timeout: int = 8,
     allowed_hosts: tuple[str, ...] | None = None,
 ) -> Any:
-    """Open a public URL while validating each HTTP redirect before following it."""
+    """Open a public URL while validating the initial target and every redirect."""
+    raw_url = request.full_url if hasattr(request, "full_url") else str(request)
+    initial = _validate_public_http_url(raw_url)
+    initial_host = (urllib_parse.urlparse(initial).hostname or "").lower().rstrip(".")
+    if allowed_hosts and not any(
+        initial_host == domain or initial_host.endswith("." + domain)
+        for domain in allowed_hosts
+    ):
+        raise ToolExecutionError(f"Initial host '{initial_host}' is not on the permitted host allowlist.")
     opener = urllib_request.build_opener(_PublicRedirectHandler(allowed_hosts))
     return opener.open(request, timeout=timeout)
 
