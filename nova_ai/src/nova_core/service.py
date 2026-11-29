@@ -335,6 +335,11 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
             backend=payload.get("backend", "auto"),
             config={"model": m_cfg.to_dict(), "train": t_cfg.to_dict()},
             max_steps=t_cfg.max_steps,
+            max_active_jobs=(
+                int(os.environ.get("NOVA_MAX_ACTIVE_TRAINING_JOBS", "1"))
+                if any(os.environ.get(name, "").lower() == "production" for name in ("NODE_ENV", "NOVA_ENV"))
+                else None
+            ),
         )
         store.log_audit(payload["user_id"], "train:create", job["id"], "ok", {"model": m_cfg.model_name})
         return {"job": job}
