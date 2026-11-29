@@ -84,7 +84,11 @@ Implemented in code: custom tokenizer and Transformer, CPU training path, PyTorc
 
 Requires real deployment resources or additional model weights: frontier-scale pretraining, large curated licensed corpora, GPU clusters, production-grade distributed training, learned embedding retrieval/vector database integration, and high-quality image/audio/video generation or understanding. The agent's task planner is currently rule-based rather than a model-generated reasoning planner. The current procedural image/audio tools create simple local artifacts; they are not substitutes for trained diffusion, speech, or vision models.
 
-Arbitrary Python/JavaScript subprocess execution is disabled in production by default because `python -I` and Node subprocesses are not OS-level sandboxes. Do not enable `NOVA_ALLOW_UNSANDBOXED_CODE_EXECUTION` on a public server; integrate a dedicated container/VM sandbox first.\n\nCurrent knowledge retrieval uses normalized term-frequency cosine features rather than a learned embedding model. Live web lookup is used for current or locally-unmatched factual questions, and background refresh applies only to URLs a user has explicitly added.\n\nThe primary application persistence layer currently uses SQLite with WAL. PostgreSQL/pgvector schema and container configuration are included as deployment groundwork; do not assume the runtime is using pgvector until a PostgreSQL store adapter is integrated and selected.
+Arbitrary Python/JavaScript subprocess execution is disabled in production by default because `python -I` and Node subprocesses are not OS-level sandboxes. Do not enable `NOVA_ALLOW_UNSANDBOXED_CODE_EXECUTION` on a public server; integrate a dedicated container/VM sandbox first.
+
+Current knowledge retrieval uses normalized term-frequency cosine features rather than a learned embedding model. Live web lookup is used for current or locally-unmatched factual questions, and background refresh applies only to URLs a user has explicitly added.
+
+The primary application persistence layer currently uses SQLite with WAL. PostgreSQL/pgvector schema and container configuration are included as deployment groundwork; do not assume the runtime is using pgvector until a PostgreSQL store adapter is integrated and selected.
 
 ## Verification
 
