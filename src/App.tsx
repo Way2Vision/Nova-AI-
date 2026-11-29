@@ -159,7 +159,7 @@ export default function App() {
         </div>
 
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {SIDEBAR_ITEMS.map((item) => {
+          {SIDEBAR_ITEMS.filter((item) => user.role === 'admin' || !['training', 'models'].includes(item.id)).map((item) => {
             const Icon = item.icon;
             const active = page === item.id;
             return (
@@ -215,7 +215,7 @@ export default function App() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {SIDEBAR_ITEMS.map((item) => {
+            {SIDEBAR_ITEMS.filter((item) => user.role === 'admin' || !['training', 'models'].includes(item.id)).map((item) => {
               const Icon = item.icon;
               return (
                 <button
@@ -283,7 +283,9 @@ export default function App() {
               token={token}
               activeCheckpoint={activeCheckpoint}
               checkpoints={checkpoints}
-              onGoToTraining={() => setPage('training')}
+              onGoToTraining={() => {
+                if (user.role === 'admin') setPage('training');
+              }}
               onRunCodeSnippet={(lang, code) => {
                 setCodeSnippet({ lang, code });
                 setPage('coding');
@@ -291,7 +293,7 @@ export default function App() {
             />
           )}
 
-          {page === 'training' && (
+          {page === 'training' && user.role === 'admin' && (
             <TrainingStudio
               token={token}
               presets={presets}
@@ -300,7 +302,7 @@ export default function App() {
             />
           )}
 
-          {page === 'models' && (
+          {page === 'models' && user.role === 'admin' && (
             <ModelsPanel
               token={token}
               presets={presets}
