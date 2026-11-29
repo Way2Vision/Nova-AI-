@@ -14,9 +14,13 @@ const NOVA_SRC = path.resolve(NOVA_ROOT, 'src');
 const NOVA_USER_WORKSPACE = path.resolve(NOVA_ROOT, 'artifacts', 'workspace');
 const PORT = 3000;
 
+const configuredSessionSecret = process.env.NOVA_SESSION_SECRET ?? '';
+if (process.env.NODE_ENV === 'production' && configuredSessionSecret.length < 32) {
+  throw new Error('NOVA_SESSION_SECRET must be set to at least 32 characters in production.');
+}
 const SESSION_SECRET =
-  process.env.NOVA_SESSION_SECRET && process.env.NOVA_SESSION_SECRET.length >= 16
-    ? process.env.NOVA_SESSION_SECRET
+  configuredSessionSecret.length >= 32
+    ? configuredSessionSecret
     : crypto.randomBytes(32).toString('hex');
 
 interface SessionUser {
@@ -169,15 +173,22 @@ interface RepoFileEntry {
   sizeBytes: number;
 }
 
+function isSafeRepoExplorerPath(relativePath: string): boolean {
+  const parts = relativePath.replace(/\\\\/g, '/').split('/').filter(Boolean);
+  if (parts.length === 0 || parts.some((part) => part === '.' || part === '..')) return false;
+  if (parts.some((part) => part.startsWith('.env') && part !== '.env.example')) return false;
+  if (parts.some((part) => ['artifacts', 'custom', '__pycache__', '.venv', '.git', '.pytest_cache'].includes(part))) return false;
+  const base = parts[parts.length - 1].toLowerCase();
+  return !/\\.(?:db|sqlite(?:3)?|pt|pth|ckpt|pem|key|p12|pfx|log)$/i.test(base);
+}
+
 async function collectRepoFiles(dir: string, relBase = ''): Promise<RepoFileEntry[]> {
   const entries = await fs.readdir(dir, { withFileTypes: true });
   const files: RepoFileEntry[] = [];
-  const ignored = new Set(['__pycache__', '.venv', '.git', '.pytest_cache', 'artifacts']);
-
   for (const entry of entries) {
-    if (ignored.has(entry.name)) continue;
     const fullPath = path.join(dir, entry.name);
     const relPath = relBase ? `${relBase}/${entry.name}` : entry.name;
+    if (!isSafeRepoExplorerPath(relPath)) continue;
     if (entry.isDirectory()) {
       files.push(...(await collectRepoFiles(fullPath, relPath)));
     } else if (entry.isFile()) {
@@ -933,7 +944,7 @@ async function createServer() {
   });
 
   // --- Phase 1 Architecture, Estimator & Repo Endpoints ---
-  app.get('/api/repo/tree', async (_req, res) => {
+  app.get('/api/repo/tree', requireAuth, async (_req, res) => {
     try {
       const files = await collectRepoFiles(NOVA_ROOT);
       res.json({ root: 'nova_ai', files });
@@ -942,20 +953,31 @@ async function createServer() {
     }
   });
 
-  app.get('/api/repo/file', async (req, res) => {
+  app.get('/api/repo/file', requireAuth, async (req: AuthedRequest, res) => {
     const requested = typeof req.query.path === 'string' ? req.query.path : '';
     if (!requested) {
       res.status(400).json({ error: 'Missing path parameter' });
       return;
     }
-    const resolved = path.resolve(NOVA_ROOT, requested);
-    if (!resolved.startsWith(NOVA_ROOT + path.sep)) {
-      res.status(403).json({ error: 'Invalid file path' });
+    const normalized = requested.replace(/\\\\/g, '/');
+    if (!isSafeRepoExplorerPath(normalized)) {
+      res.status(403).json({ error: 'This file is not available through the repository browser.' });
       return;
     }
     try {
+      const rootReal = await fs.realpath(NOVA_ROOT);
+      const resolved = await fs.realpath(path.resolve(rootReal, normalized));
+      if (resolved !== rootReal && !resolved.startsWith(rootReal + path.sep)) {
+        res.status(403).json({ error: 'Invalid file path' });
+        return;
+      }
+      const stat = await fs.stat(resolved);
+      if (!stat.isFile() || stat.size > 1024 * 1024) {
+        res.status(413).json({ error: 'Only files up to 1 MB can be viewed.' });
+        return;
+      }
       const content = await fs.readFile(resolved, 'utf-8');
-      res.json({ path: requested, lines: content.split('\n').length, bytes: Buffer.byteLength(content, 'utf-8'), content });
+      res.json({ path: normalized, lines: content.split('\\n').length, bytes: Buffer.byteLength(content, 'utf-8'), content });
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'File not found' });
     }
