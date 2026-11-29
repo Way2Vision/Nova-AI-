@@ -35,7 +35,9 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
 
     app = FastAPI(title="NOVA AI Platform API", version="0.2.0")
     env_secret = os.environ.get("NOVA_SESSION_SECRET", "")
-    session_secret = env_secret if len(env_secret) >= 16 else secrets.token_hex(32)
+    if os.environ.get("NODE_ENV", "").lower() == "production" and len(env_secret) < 32:
+        raise RuntimeError("NOVA_SESSION_SECRET must be set to at least 32 characters in production.")
+    session_secret = env_secret if len(env_secret) >= 32 else secrets.token_hex(32)
 
     def sign_token(user: dict[str, Any]) -> str:
         payload = {"id": user["id"], "role": user["role"], "exp": int(time.time()) + 60 * 60 * 24 * 7}
@@ -85,7 +87,6 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
 
     class AgentPayload(BaseModel):
         goal: str
-        auto_approve: bool = False
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
@@ -112,7 +113,7 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
 
     @app.post("/api/agent/tasks")
     def run_agent(body: AgentPayload, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
-        return agent.run_task(user["id"], body.goal, auto_approve=body.auto_approve)
+        return agent.run_task(user["id"], body.goal)
 
     @app.post("/api/v1/completions")
     def complete(body: ChatPayload, user: dict[str, Any] = Depends(require_user)) -> StreamingResponse:
