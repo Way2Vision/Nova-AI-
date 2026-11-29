@@ -50,7 +50,13 @@ export function SettingsAdminPanel({
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ updates: settings }),
+      body: JSON.stringify({
+        updates: Object.fromEntries(
+          Object.entries(settings).filter(
+            ([key]) => !['active_checkpoint', 'active_tokenizer', 'production_checkpoint'].includes(key),
+          ),
+        ),
+      }),
     });
     if (res.ok) {
       setSaveMsg('System settings saved.');
