@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import csv
+import hashlib
 from dataclasses import dataclass
 from html.parser import HTMLParser
 import io
@@ -136,6 +137,14 @@ def safe_urlopen(
     """Open a public URL while validating each HTTP redirect before following it."""
     opener = urllib_request.build_opener(_PublicRedirectHandler(allowed_hosts))
     return opener.open(request, timeout=timeout)
+
+
+def user_workspace_path(workspace_root: str | Path, user_id: str) -> Path:
+    """Return a stable, traversal-safe private workspace directory for one account."""
+    if not user_id.strip():
+        raise ToolExecutionError("A user identity is required for workspace access.")
+    account_key = hashlib.sha256(user_id.encode("utf-8")).hexdigest()
+    return Path(workspace_root).resolve() / "users" / account_key
 
 
 @dataclass(frozen=True, slots=True)
