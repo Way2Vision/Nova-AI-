@@ -394,7 +394,7 @@ class TestSecurityHardening(unittest.TestCase):
             root = Path(tmp) / "nova_ai"
             store = NovaStore(root / "artifacts" / "nova.db")
             admin = store.create_user("settings-admin@nova.local", "Admin", "secret123")
-            with self.assertRaisesRegex(ValueError, "model checkpoint pointers"):
+            with self.assertRaisesRegex(ValueError, "Model checkpoint pointers"):
                 handle_rpc(
                     "update_settings",
                     {
