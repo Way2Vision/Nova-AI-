@@ -321,7 +321,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
             dataset_owner = dataset_record.get("created_by")
             dataset_owner_id = dataset_owner
             if dataset_owner and dataset_owner != user_id:
-                raise ValueError("Custom datasets can only be used to train by their owner.")
+                raise ValueError("Only the dataset owner may use this custom dataset for training.")
             if not dataset_owner and role != "admin":
                 raise ValueError("Only an administrator may use system-owned custom datasets.")
         m_cfg = ModelConfig(**payload["model_config"])
@@ -533,7 +533,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
                 raise ValueError("Dataset is missing, not approved for training, or unavailable.")
             dataset_owner = dataset_record.get("created_by")
             if dataset_owner and dataset_owner != user_id:
-                raise ValueError("Custom datasets can only be used for fine-tuning by their owner.")
+                raise ValueError("Only the dataset owner may use this custom dataset for fine-tuning.")
             if not dataset_owner and role != "admin":
                 raise ValueError("Only an administrator may use system-owned custom datasets.")
 
