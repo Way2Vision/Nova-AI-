@@ -1105,12 +1105,23 @@ class NovaStore:
             row = conn.execute("SELECT * FROM evaluation_reports WHERE id = ?", (eid,)).fetchone()
         return self._decode_eval_row(dict(row))  # type: ignore[arg-type]
 
-    def list_evaluation_reports(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list_evaluation_reports(
+        self,
+        limit: int = 50,
+        user_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        safe_limit = min(max(int(limit), 1), 200)
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM evaluation_reports ORDER BY created_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
+            if user_id is None:
+                rows = conn.execute(
+                    "SELECT * FROM evaluation_reports ORDER BY created_at DESC LIMIT ?",
+                    (safe_limit,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM evaluation_reports WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (user_id, safe_limit),
+                ).fetchall()
         return [self._decode_eval_row(dict(r)) for r in rows]
 
     def get_evaluation_report(self, report_id: str) -> dict[str, Any] | None:
