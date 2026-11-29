@@ -3,6 +3,8 @@
 The module is skipped cleanly in CPU preview environments without PyTorch.
 """
 import unittest
+import tempfile
+from pathlib import Path
 
 try:
     import torch
@@ -87,6 +89,46 @@ class TestNovaLoRA(unittest.TestCase):
         self.assertIsNotNone(policy_rejected.grad)
         self.assertLess(float(policy_chosen.grad.item()), 0.0)
         self.assertGreater(float(policy_rejected.grad.item()), 0.0)
+
+    def test_dpo_training_writes_a_loadable_adapter_checkpoint(self):
+        from nova_core.model.transformer_torch import NovaTransformer
+        from nova_core.tokenizer.bpe import ByteLevelBPETokenizer
+        from nova_core.train.finetune import run_dpo_finetune
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = self._config()
+            base_model = NovaTransformer(cfg)
+            base_path = root / "base.pt"
+            torch.save({
+                "format": "nova-torch-ckpt-v1",
+                "step": 0,
+                "config": cfg.to_dict(),
+                "model_state_dict": base_model.state_dict(),
+            }, base_path)
+            tokenizer = ByteLevelBPETokenizer.train_from_texts(
+                ["What is a star? A star is a hot ball of gas.", "A star emits light."],
+                vocab_size=320,
+                min_frequency=1,
+            )
+            result = run_dpo_finetune(
+                base_checkpoint=base_path,
+                tokenizer=tokenizer,
+                preference_pairs=[{
+                    "prompt": "What is a star?",
+                    "chosen": "A star is a hot ball of gas.",
+                    "rejected": "A star is a cold rock.",
+                }],
+                output_dir=root / "dpo",
+                steps=1,
+                learning_rate=1e-4,
+                lora_rank=2,
+            )
+            self.assertEqual(result["train_type"], "dpo_lora")
+            self.assertTrue(Path(result["latest_checkpoint"]).exists())
+            saved = torch.load(result["latest_checkpoint"], map_location="cpu", weights_only=False)
+            self.assertEqual(saved["train_type"], "dpo_lora")
+            self.assertEqual(saved["dpo_pairs_used"], 1)
 
 
 if __name__ == "__main__":
