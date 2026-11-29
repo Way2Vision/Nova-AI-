@@ -56,7 +56,7 @@ Requirements: Node.js 22+, Python 3.11+, and a supported PyTorch build for GPU t
    The Express API defaults to port 3000 and honors the hosting platform's `PORT` environment variable.
 
 - **Operational safeguards:** authenticated requests re-check current account/role state; scheduled jobs use atomic SQLite claims so multiple web replicas do not execute the same due task concurrently.
-- **Dataset privacy:** custom corpora are visible and usable only by their uploader; other accounts cannot overwrite, preview, train on, or delete them. Private-corpus checkpoints are blocked from shared production promotion.
+- **Training boundary:** model training, dataset ingestion, evaluation, model promotion and rollback are administrator-only. End users can chat with the published model and manage their own private memories/documents; those personal records do not silently modify shared model weights.
 - **Outbound network safety:** web and dataset fetches validate each redirect and pin DNS-resolved public IPs at connection time to reduce SSRF and DNS-rebinding risk.
 - **Reverse-proxy awareness:** Render is configured as one trusted proxy hop so IP-based login/registration rate limits use the client IP rather than the shared proxy address.
 
@@ -73,9 +73,22 @@ The repository includes a Render Blueprint (`render.yaml`) and a combined Node/P
 
 The Docker image runs the Express/React application and its Python service in one container. The Render instance is a serving/control-plane deployment, not a GPU training cluster.
 
+## Published model lifecycle
+
+NOVA separates model development from end-user inference:
+
+1. Administrators ingest approved/licensed training datasets and train candidate checkpoints in Training Studio.
+2. Candidate checkpoints remain private to the training workflow and are not served to end users.
+3. Administrators run held-out evaluation. Promotion is rejected unless the candidate passes the evaluation gate and dataset provenance checks.
+4. Promotion copies the evaluated checkpoint and tokenizer into a new immutable release under `artifacts/runs/`. The production pointer is switched only after the snapshot is complete.
+5. Every end-user chat request and the standalone completion API load the registered production release. A conversation cannot pin an unapproved candidate checkpoint.
+6. New training runs create new candidates while users continue chatting with the existing release. Publishing a newer release changes the production pointer; rollback selects a previously published release.
+
+Training Studio, dataset ingestion, evaluation, promotion, and rollback are administrator-only. Regular users see the published model and use their own private memory/document retrieval as optional context; personal uploads do not train or change the shared model.
+
 ## Train NOVA
 
-1. Sign in. In local development, the first registered account becomes the initial administrator. In production, set `NOVA_BOOTSTRAP_ADMIN_EMAIL`; only that email can claim the initial administrator role, even if another visitor registers first.
+1. Sign in as an administrator. In local development, the first registered account becomes the initial administrator. In production, set `NOVA_BOOTSTRAP_ADMIN_EMAIL`; only that email can claim the initial administrator role, even if another visitor registers first.
 2. Open **Training Studio** and run the hardware feasibility check.
 3. Start with a small CPU-compatible configuration to verify the tokenizer, data pipeline, optimizer, checkpointing, and inference loop.
 4. Use a CUDA-capable PyTorch environment for larger configurations. Do not attempt 125M/350M/1B training on a small CPU instance.
