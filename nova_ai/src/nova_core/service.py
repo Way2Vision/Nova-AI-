@@ -312,6 +312,20 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         m_cfg = ModelConfig(**payload["model_config"])
         t_cfg = TrainConfig(**payload["train_config"])
         t_cfg.validate_against_model(m_cfg)
+        from nova_core.hardware.probe import assess_training_feasibility
+
+        feasibility = assess_training_feasibility(m_cfg, t_cfg)
+        if not feasibility["feasible"]:
+            details = "; ".join(feasibility.get("warnings", []))
+            raise ValueError(
+                "Training job rejected because it exceeds detected hardware capacity. "
+                + details
+            )
+        max_steps = int(os.environ.get("NOVA_MAX_TRAINING_STEPS", "100000"))
+        if t_cfg.max_steps > max_steps:
+            raise ValueError(
+                f"Training request exceeds NOVA_MAX_TRAINING_STEPS ({max_steps:,})."
+            )
         job = store.create_training_job(
             user_id=payload["user_id"],
             run_name=t_cfg.run_name,
