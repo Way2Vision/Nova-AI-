@@ -860,8 +860,22 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
 
     # --- System & Admin ---
     if action == "get_settings":
-        _resolve_active_checkpoint(artifacts, store)
-        return {"settings": store.get_system_settings()}
+        settings = store.get_system_settings()
+        if role == "admin":
+            _resolve_active_checkpoint(artifacts, store)
+            return {"settings": store.get_system_settings()}
+        published_ckpt, published_tok = _resolve_published_checkpoint(artifacts, store)
+        return {
+            "settings": {
+                "deployment_mode": settings.get("deployment_mode", "local"),
+                "active_checkpoint": published_ckpt,
+                "active_tokenizer": published_tok,
+                "production_checkpoint": published_ckpt,
+                "remote_inference_url": "",
+                "sandbox_timeout_sec": settings.get("sandbox_timeout_sec", 8),
+                "allow_web_research": settings.get("allow_web_research", True),
+            }
+        }
 
     if action == "update_settings":
         if payload.get("role") != "admin":
