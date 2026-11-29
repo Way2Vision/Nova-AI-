@@ -197,6 +197,26 @@ class TestSecurityHardening(unittest.TestCase):
                 ))
             self.assertEqual(sum(claims), 1)
 
+    def test_training_job_limits_enforce_per_user_and_global_capacity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = NovaStore(Path(tmp) / "nova.db")
+            first = store.create_user("train-one@nova.local", "Train One", "secret123")
+            second = store.create_user("train-two@nova.local", "Train Two", "secret123")
+            store.create_training_job(
+                first["id"], "first", "tiny", "starter", "pure", {}, 10,
+                max_active_jobs=1,
+            )
+            with self.assertRaisesRegex(ValueError, "maximum number of active"):
+                store.create_training_job(
+                    first["id"], "second", "tiny", "starter", "pure", {}, 10,
+                    max_active_jobs=1,
+                )
+            with self.assertRaisesRegex(ValueError, "capacity"):
+                store.create_training_job(
+                    second["id"], "third", "tiny", "starter", "pure", {}, 10,
+                    max_active_jobs=1,
+                )
+
     def test_checkpoint_activation_is_admin_only_and_path_confined(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
