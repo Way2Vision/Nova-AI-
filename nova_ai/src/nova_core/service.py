@@ -322,7 +322,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
                 "Training job rejected because it exceeds detected hardware capacity. "
                 + details
             )
-        max_steps = int(os.environ.get("NOVA_MAX_TRAINING_STEPS", "100000"))
+        max_steps = int(os.environ.get("NOVA_MAX_TRAINING_STEPS", "10000"))
         if t_cfg.max_steps > max_steps:
             raise ValueError(
                 f"Training request exceeds NOVA_MAX_TRAINING_STEPS ({max_steps:,})."
