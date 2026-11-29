@@ -227,7 +227,13 @@ def synthesize_agent_response(
         )
     )
 
-    # 6. User Knowledge Base Document RAG hit (with provenance citation & freshness)
+    # 6. Prefer live sources for time-sensitive facts; local indexed pages may be stale.
+    if is_time_sensitive and use_tools:
+        web_ans = _try_web_research_fallback(clean, user_id, tools)
+        if web_ans is not None:
+            return web_ans
+
+    # 7. User Knowledge Base RAG with source provenance.
     if retrieved_knowledge:
         top_doc = retrieved_knowledge[0]
         if float(top_doc.get("score", 0.0)) >= 0.25:
@@ -239,20 +245,19 @@ def synthesize_agent_response(
             if top_doc.get("fetched_at"):
                 cite_parts.append(f"Indexed: `{str(top_doc['fetched_at'])[:19]}`")
             citation_line = " · ".join(cite_parts)
+            freshness_note = (
+                "\n\n*Live lookup was unavailable; this answer uses the indexed source shown below.*"
+                if is_time_sensitive else ""
+            )
             return {
                 "text": (
                     f"{top_doc['content']}\n\n"
-                    f"**Source Citation (Knowledge Base RAG):** {citation_line}"
+                    f"**Source Citation (Knowledge Base RAG):** {citation_line}{freshness_note}"
                 ),
                 "source": "nova_knowledge_rag",
             }
 
-    if is_time_sensitive and use_tools:
-        web_ans = _try_web_research_fallback(clean, user_id, tools)
-        if web_ans is not None:
-            return web_ans
-
-    # 7. Hybrid Semantic + Keyword Match over NOVA's Trained Omni Curriculum Corpora
+    # 8. Match locally curated curriculum before querying the web.
     matched = _match_corpus_pair(clean)
     if matched is not None and not is_time_sensitive:
         pair = matched["pair"]
@@ -261,13 +266,14 @@ def synthesize_agent_response(
             "source": f"nova_curriculum:{pair['dataset']}",
         }
 
-    # 8. Optional Live Web Research Fallback for open-ended unseen questions (when enabled)
-    if use_tools and trained_steps < 500:
+    # 9. Use NOVA's internal live web tool for factual questions not covered locally,
+    # regardless of training-step count. Model size must not disable current information.
+    if use_tools:
         web_ans = _try_web_research_fallback(clean, user_id, tools)
         if web_ans is not None:
             return web_ans
 
-    # 8. If local checkpoint has substantial training steps (>= 500), allow open-ended neural decoder
+    # 10. If local checkpoint has substantial training steps (>= 500), allow open-ended neural decoder
     if trained_steps >= 500:
         return None
 
@@ -282,7 +288,7 @@ def synthesize_agent_response(
             f"I received: **\"{clean}\"**.\n\n"
             f"I could not find an exact match in NOVA's local trained knowledge base (`{trained_steps}` CPU steps), "
             "and external commercial LLM APIs are intentionally disabled so NOVA stays 100% independent.\n\n"
-            "**What works right now at ChatGPT-style speed & accuracy:**\n"
+            "**What NOVA can handle right now:**\n"
             "- **Basic & Advanced Math:** Arithmetic (`5+7`), percentages (`25% of 160`), linear & quadratic equations (`solve 2x^2 + 3x - 2 = 0`), calculus (`derivative of 3x^3 - 5x^2 + 4x`, `integrate 3x^2 from 0 to 2`), matrices (`determinant of [[1,2],[3,4]]`), combinatorics (`10C3`), and statistics (`mean and variance of 2, 4, 6, 8`).\n"
             "- **English ↔ Telugu & Multilingual Translation:** Try `Translate to Telugu: Good morning, how are you?`, `How do you say water in Telugu?`, or Telugu script to English.\n"
             "- **General Knowledge, Science, Tech & English:** Ask about photosynthesis, gravity, DNA, CPU vs GPU, SQL vs NoSQL, grammar, or upload your own documents in **Memory & Docs** to teach NOVA any custom topic instantaneously.\n"
