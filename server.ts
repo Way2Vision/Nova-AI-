@@ -12,7 +12,7 @@ const WORKSPACE_ROOT = __dirname;
 const NOVA_ROOT = path.resolve(WORKSPACE_ROOT, 'nova_ai');
 const NOVA_SRC = path.resolve(NOVA_ROOT, 'src');
 const NOVA_USER_WORKSPACE = path.resolve(NOVA_ROOT, 'artifacts', 'workspace');
-const PORT = 3000;
+const PORT = Number.parseInt(process.env.PORT ?? '3000', 10) || 3000;
 
 const configuredSessionSecret = process.env.NOVA_SESSION_SECRET ?? '';
 if (process.env.NODE_ENV === 'production' && configuredSessionSecret.length < 32) {
@@ -416,6 +416,8 @@ async function createServer() {
         await callNovaRpc('select_checkpoint', {
           checkpoint_path: req.body?.checkpoint_path ?? '',
           tokenizer_path: req.body?.tokenizer_path ?? '',
+          user_id: req.authUser!.id,
+          role: req.authUser!.role,
         }),
       );
     } catch (err) {
@@ -433,7 +435,11 @@ async function createServer() {
 
   app.get('/api/train/jobs/:id', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('get_training_job', { job_id: req.params.id }));
+      res.json(await callNovaRpc('get_training_job', {
+        job_id: req.params.id,
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      }));
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'Job not found' });
     }
@@ -516,7 +522,6 @@ async function createServer() {
         await callNovaRpc('run_agent_task', {
           user_id: req.authUser!.id,
           goal: req.body?.goal ?? '',
-          auto_approve: Boolean(req.body?.auto_approve),
         }),
       );
     } catch (err) {
@@ -813,7 +818,10 @@ async function createServer() {
   // --- Evaluation, Comparison, Gated Promotion & Rollback ---
   app.get('/api/evals', requireAuth, async (_req, res) => {
     try {
-      res.json(await callNovaRpc('list_evaluations'));
+      res.json(await callNovaRpc('list_evaluations', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      }));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list evaluations' });
     }
@@ -826,6 +834,7 @@ async function createServer() {
           user_id: req.authUser!.id,
           checkpoint_path: req.body?.checkpoint_path ?? '',
           tokenizer_path: req.body?.tokenizer_path ?? '',
+          role: req.authUser!.role,
         }),
       );
     } catch (err) {
@@ -839,6 +848,8 @@ async function createServer() {
         await callNovaRpc('compare_evaluations', {
           baseline_report_id: req.body?.baseline_report_id,
           candidate_report_id: req.body?.candidate_report_id,
+          user_id: req.authUser!.id,
+          role: req.authUser!.role,
         }),
       );
     } catch (err) {
@@ -853,6 +864,7 @@ async function createServer() {
           user_id: req.authUser!.id,
           checkpoint_path: req.body?.checkpoint_path ?? '',
           auto_eval: req.body?.auto_eval ?? true,
+          role: req.authUser!.role,
         }),
       );
     } catch (err) {
@@ -862,7 +874,10 @@ async function createServer() {
 
   app.post('/api/models/rollback', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('rollback_model_version', { user_id: req.authUser!.id }));
+      res.json(await callNovaRpc('rollback_model_version', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      }));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Rollback failed' });
     }
