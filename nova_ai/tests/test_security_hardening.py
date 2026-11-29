@@ -277,6 +277,16 @@ class TestSecurityHardening(unittest.TestCase):
                 user_id=owner["id"],
             )
 
+            with self.assertRaisesRegex(ValueError, "already owned"):
+                registry.ingest_texts(
+                    dataset_id="private_notes",
+                    name="Overwrite Attempt",
+                    raw_texts=["An attacker attempts to replace the owner's private data."],
+                    source="Other user",
+                    license_name="User-Owned",
+                    user_id=other["id"],
+                )
+
             catalog = handle_rpc(
                 "list_dataset_catalog",
                 {"user_id": other["id"], "role": "user"},
