@@ -399,6 +399,55 @@ class TestSecurityHardening(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Admin role required"):
                         handle_rpc(action, args, repo_root=str(root))
 
+    def test_promotion_publishes_an_immutable_checkpoint_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "nova_ai"
+            artifacts = root / "artifacts"
+            store = NovaStore(artifacts / "nova.db")
+            admin = store.create_user("release-admin@nova.local", "Release Admin", "secret123")
+            run_dir = artifacts / "runs" / "candidate_run"
+            checkpoint = run_dir / "checkpoints" / "latest.nvckpt.json"
+            tokenizer = run_dir / "tokenizer.json"
+            checkpoint.parent.mkdir(parents=True)
+            checkpoint.write_text("candidate checkpoint v1", encoding="utf-8")
+            tokenizer.write_text("candidate tokenizer v1", encoding="utf-8")
+            (run_dir / "run_manifest.json").write_text(
+                __import__("json").dumps({
+                    "run_id": "candidate_run",
+                    "model_name": "NOVA Candidate",
+                    "dataset_id": "nova_basic_conversations",
+                    "steps_completed": 20,
+                }),
+                encoding="utf-8",
+            )
+            report = {
+                "id": "passing-evaluation",
+                "passed_gate": True,
+                "overall_score": 96.0,
+            }
+            with patch("nova_core.ops.scheduler.run_evaluation", return_value=report):
+                result = promote_with_gate(
+                    store=store,
+                    checkpoint_path=str(checkpoint),
+                    user_id=admin["id"],
+                    artifacts_dir=artifacts,
+                    force_eval=True,
+                )
+
+            release_checkpoint = Path(result["release"]["checkpoint_path"])
+            self.assertTrue(release_checkpoint.is_file())
+            self.assertNotEqual(release_checkpoint.resolve(), checkpoint.resolve())
+            self.assertEqual(release_checkpoint.read_text(encoding="utf-8"), "candidate checkpoint v1")
+            self.assertEqual(
+                store.get_system_settings()["production_checkpoint"],
+                str(release_checkpoint),
+            )
+            checkpoint.write_text("candidate checkpoint changed after publication", encoding="utf-8")
+            self.assertEqual(
+                release_checkpoint.read_text(encoding="utf-8"),
+                "candidate checkpoint v1",
+            )
+
     def test_end_user_model_resolution_never_falls_back_to_unpublished_active_checkpoint(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "nova_ai"
