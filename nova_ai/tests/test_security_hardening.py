@@ -11,7 +11,7 @@ from nova_core.db.store import NovaStore
 from nova_core.service import handle_rpc
 from nova_core.memory.manager import MemoryManager
 from nova_core.ops.scheduler import run_due_scheduled_tasks
-from nova_core.tools.registry import ToolExecutionError, ToolRegistry, _PublicRedirectHandler, _validate_public_http_url
+from nova_core.tools.registry import ToolExecutionError, ToolRegistry, _PublicRedirectHandler, _validate_public_http_url, user_workspace_path
 
 
 class TestSecurityHardening(unittest.TestCase):
@@ -79,7 +79,7 @@ class TestSecurityHardening(unittest.TestCase):
             root = Path(tmp)
             store = NovaStore(root / "artifacts" / "nova.db")
             user = store.create_user("user@nova.local", "User", "secret123")
-            workspace = root / "artifacts" / "workspace"
+            workspace = user_workspace_path(root / "artifacts" / "workspace", user["id"])
             workspace.mkdir(parents=True)
             (workspace / "remove-me.txt").write_text("keep me until approved", encoding="utf-8")
 
