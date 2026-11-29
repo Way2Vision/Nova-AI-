@@ -3,6 +3,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from nova_core.config.schema import ModelConfig, TrainConfig
 from nova_core.data.starter_corpus import (
@@ -134,6 +135,53 @@ class TestCurriculumDatasets(unittest.TestCase):
             )
             self.assertIsNotNone(r_trans)
             self.assertIn("Hola", r_trans["text"])
+
+    def test_live_web_retrieval_remains_enabled_after_training(self) -> None:
+        from nova_core.db.store import NovaStore
+        from nova_core.inference.assistant import synthesize_agent_response
+        from nova_core.memory.manager import MemoryManager
+        from nova_core.tools.registry import ToolRegistry
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            store = NovaStore(root / "test.db")
+            user = store.create_user("web@nova.local", "Web", "secret123")
+            tools = ToolRegistry(root / "workspace", store, MemoryManager(store))
+            live_answer = {"text": "Live web answer with a verified source.", "source": "test_live_web"}
+
+            # A trained checkpoint must not disable open-world live retrieval.
+            with patch("nova_core.inference.assistant._try_web_research_fallback", return_value=live_answer):
+                response = synthesize_agent_response(
+                    "Who discovered this newly announced exoplanet?",
+                    user["id"],
+                    tools,
+                    [],
+                    [],
+                    trained_steps=5000,
+                    use_tools=True,
+                )
+            self.assertEqual(response, live_answer)
+
+            # Time-sensitive questions prefer live sources over potentially stale indexed documents.
+            stale_doc = [{
+                "score": 0.9,
+                "document_name": "old-news.txt",
+                "content": "Outdated answer from an old source.",
+                "url": "https://example.com/old",
+                "reliability": "user_approved",
+                "fetched_at": "2024-01-01T00:00:00",
+            }]
+            with patch("nova_core.inference.assistant._try_web_research_fallback", return_value=live_answer):
+                response = synthesize_agent_response(
+                    "What is the latest result announced today?",
+                    user["id"],
+                    tools,
+                    [],
+                    stale_doc,
+                    trained_steps=5000,
+                    use_tools=True,
+                )
+            self.assertEqual(response, live_answer)
 
     def test_omni_general_knowledge_advanced_math_and_telugu(self) -> None:
         from nova_core.db.store import NovaStore
