@@ -246,6 +246,8 @@ function startScheduledTaskRunner() {
 
 async function createServer() {
   const app = express();
+  const proxyHops = Number.parseInt(process.env.NOVA_TRUST_PROXY_HOPS ?? '0', 10);
+  app.set('trust proxy', Number.isFinite(proxyHops) && proxyHops > 0 ? proxyHops : false);
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
