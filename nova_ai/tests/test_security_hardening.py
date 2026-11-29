@@ -323,8 +323,8 @@ class TestSecurityHardening(unittest.TestCase):
             root = Path(tmp) / "nova_ai"
             artifacts = root / "artifacts"
             store = NovaStore(artifacts / "nova.db")
-            owner = store.create_user("private-model-owner@nova.local", "Owner", "secret123")
             admin = store.create_user("model-admin@nova.local", "Admin", "secret123")
+            owner = store.create_user("private-model-owner@nova.local", "Owner", "secret123")
             DatasetRegistry(root, store).ingest_texts(
                 dataset_id="private_model_data",
                 name="Private Model Data",
