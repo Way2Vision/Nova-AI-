@@ -115,14 +115,14 @@ export function CodingStudio({ token, initialSnippet }: CodingStudioProps) {
 
   async function handleRunSandbox() {
     setRunning(true);
-    setTerminalOut('Running in isolated sandbox...\n');
+    setTerminalOut('Running local subprocess...\n');
     try {
       const toolName = language === 'javascript' ? 'javascript_exec' : 'python_exec';
       const out = await execTool(toolName, { code });
       if (out.status === 'ok') {
         const res = out.result;
         setTerminalOut(
-          `[Sandbox: ${res.sandbox} · Exit Code: ${res.exit_code}]\n\n` +
+          `[Execution: ${res.execution_mode ?? 'local subprocess'} · Exit Code: ${res.exit_code}]\n\n` +
             (res.stdout ? `${res.stdout}\n` : '') +
             (res.stderr ? `STDERR:\n${res.stderr}` : ''),
         );
@@ -178,9 +178,9 @@ export function CodingStudio({ token, initialSnippet }: CodingStudioProps) {
       {/* Top Toolbar */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-lg font-bold">Coding Studio &amp; Isolated Sandbox</h1>
+          <h1 className="text-lg font-bold">Coding Studio &amp; Local Runner</h1>
           <p className="text-xs text-slate-500">
-            Create projects, edit files, and execute untrusted Python or JavaScript inside isolated temp sandboxes.
+            Create projects and edit files. Local subprocess execution is for trusted development code only; it is disabled in production by default.
           </p>
         </div>
 
@@ -316,7 +316,7 @@ export function CodingStudio({ token, initialSnippet }: CodingStudioProps) {
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
                 >
                   <Play className="w-3.5 h-3.5" />
-                  {running ? 'Executing...' : 'Run in Sandbox'}
+                  {running ? 'Executing...' : 'Run locally'}
                 </button>
               </div>
             </div>
@@ -331,9 +331,9 @@ export function CodingStudio({ token, initialSnippet }: CodingStudioProps) {
           </div>
 
           <div className="bg-slate-950 border border-slate-800 rounded-lg p-4">
-            <div className="text-[11px] font-mono text-slate-400 mb-2">Sandbox Execution Output</div>
+            <div className="text-[11px] font-mono text-slate-400 mb-2">Local Execution Output</div>
             <pre className="text-xs font-mono text-emerald-300 whitespace-pre-wrap min-h-[100px] max-h-56 overflow-y-auto">
-              {terminalOut || 'Click "Run in Sandbox" to execute code in an isolated temporary directory.'}
+              {terminalOut || 'Click "Run locally" to execute trusted code in a temporary working directory.'}
             </pre>
           </div>
         </section>
