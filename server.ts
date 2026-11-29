@@ -15,7 +15,7 @@ const NOVA_USER_WORKSPACE = path.resolve(NOVA_ROOT, 'artifacts', 'workspace');
 const PORT = Number.parseInt(process.env.PORT ?? '3000', 10) || 3000;
 
 const configuredSessionSecret = process.env.NOVA_SESSION_SECRET ?? '';
-if (process.env.NODE_ENV === 'production' && configuredSessionSecret.length < 32) {
+if ([process.env.NODE_ENV, process.env.NOVA_ENV].some((value) => value?.toLowerCase() === 'production') && configuredSessionSecret.length < 32) {
   throw new Error('NOVA_SESSION_SECRET must be set to at least 32 characters in production.');
 }
 const SESSION_SECRET =
