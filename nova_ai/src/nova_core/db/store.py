@@ -803,6 +803,10 @@ class NovaStore:
         tool_name: str,
         tool_args: dict[str, Any],
     ) -> dict[str, Any]:
+        if interval_label not in {"hourly", "daily", "weekly"}:
+            raise ValueError("Schedule interval must be hourly, daily, or weekly.")
+        if not tool_name.strip():
+            raise ValueError("Scheduled tool name is required.")
         sid = str(uuid.uuid4())
         now = _utc_now()
         with self._connect() as conn:
