@@ -194,18 +194,17 @@ class TestMLOpsPipeline(unittest.TestCase):
                 backend="pure",
             ).run(dataset_id="nova_basic_conversations", tokenizer_path=tok_path)
 
-            lora_res = run_sft_finetune(
-                base_checkpoint=base["latest_checkpoint"],
-                tokenizer_path=tok_path,
-                dataset_id="nova_basic_conversations",
-                output_dir=root / "sft_lora",
-                steps=3,
-                use_lora=True,
-                lora_rank=4,
-            )
-            self.assertEqual(lora_res["train_type"], "lora_sft")
-            self.assertTrue(Path(lora_res["latest_checkpoint"]).exists())
-            self.assertEqual(len(lora_res["history"]), 3)
+            # A pure-Python checkpoint must never be reported as genuine low-rank LoRA.
+            with self.assertRaises(RuntimeError):
+                run_sft_finetune(
+                    base_checkpoint=base["latest_checkpoint"],
+                    tokenizer_path=tok_path,
+                    dataset_id="nova_basic_conversations",
+                    output_dir=root / "invalid_pure_lora",
+                    steps=3,
+                    use_lora=True,
+                    lora_rank=4,
+                )
 
             full_res = run_sft_finetune(
                 base_checkpoint=base["latest_checkpoint"],
@@ -247,13 +246,14 @@ class TestMLOpsPipeline(unittest.TestCase):
 
             pref_res = run_preference_tuning(
                 store=store,
-                base_checkpoint=lora_res["latest_checkpoint"],
+                base_checkpoint=full_res["latest_checkpoint"],
                 tokenizer_path=tok_path,
                 output_dir=root / "pref_run",
                 steps=2,
             )
             self.assertEqual(pref_res["consented_examples_used"], 1)
-            self.assertEqual(pref_res["dpo_contrastive_pairs"], 1)
+            self.assertEqual(pref_res["preference_pairs_detected_not_optimized"], 1)
+            self.assertEqual(pref_res["preference_optimization"], "not_run")
 
     def test_knowledge_acquisition_ssrf_injection_dedup_and_rag(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
