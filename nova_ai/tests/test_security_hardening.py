@@ -10,6 +10,7 @@ from urllib.request import Request
 
 from nova_core.data.registry import normalize_training_license
 from nova_core.db.store import NovaStore
+from nova_core.config.schema import ModelConfig, TrainConfig
 from nova_core.service import handle_rpc
 from nova_core.memory.manager import MemoryManager
 from nova_core.ops.scheduler import run_due_scheduled_tasks
@@ -196,6 +197,48 @@ class TestSecurityHardening(unittest.TestCase):
                     range(8),
                 ))
             self.assertEqual(sum(claims), 1)
+
+    def test_service_rejects_training_jobs_that_fail_hardware_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = NovaStore(root / "artifacts" / "nova.db")
+            user = store.create_user("hardware@nova.local", "Hardware", "secret123")
+            model = ModelConfig(
+                model_name="tiny-test",
+                vocab_size=280,
+                max_seq_len=32,
+                n_layers=1,
+                d_model=32,
+                n_heads=2,
+                n_kv_heads=1,
+                d_ff=64,
+                precision="fp32",
+            )
+            train = TrainConfig(
+                run_name="blocked-run",
+                device="cpu",
+                micro_batch_size=1,
+                grad_accum_steps=1,
+                seq_len=32,
+                max_steps=10,
+                warmup_steps=2,
+                mixed_precision="fp32",
+            )
+            with patch(
+                "nova_core.hardware.probe.assess_training_feasibility",
+                return_value={"feasible": False, "warnings": ["simulated RAM limit"]},
+            ):
+                with self.assertRaisesRegex(ValueError, "simulated RAM limit"):
+                    handle_rpc(
+                        "create_training_job",
+                        {
+                            "user_id": user["id"],
+                            "model_config": model.to_dict(),
+                            "train_config": train.to_dict(),
+                        },
+                        repo_root=str(root / "nova_ai"),
+                    )
+            self.assertEqual(store.list_training_jobs(user["id"]), [])
 
     def test_training_job_limits_enforce_per_user_and_global_capacity(self):
         with tempfile.TemporaryDirectory() as tmp:
