@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nova-ai"
+version = "0.1.0"
+description = "NOVA AI — Independent General-Purpose Transformer Foundation, Training Engine, and Agent Platform"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "Apache-2.0"}
+authors = [
+  {name = "NOVA AI Engineering"}
+]
+dependencies = [
+  "torch>=2.3.0",
+  "numpy>=1.26.0",
+  "pyyaml>=6.0.1",
+  "pydantic>=2.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.2.0",
+  "ruff>=0.4.0",
+  "mypy>=1.10.0",
+]
+platform = [
+  "fastapi>=0.111.0",
+  "uvicorn[standard]>=0.30.0",
+  "psycopg[binary]>=3.1.19",
+  "pgvector>=0.3.0",
+]
+
+[project.scripts]
+nova = "nova_core.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+mypy_path = "src"

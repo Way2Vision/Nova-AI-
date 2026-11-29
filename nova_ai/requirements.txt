@@ -1,0 +1,10 @@
+# Core ML & Numerical Runtime (Phases 1-9)
+torch>=2.3.0
+numpy>=1.26.0
+pyyaml>=6.0.1
+pydantic>=2.7.0
+
+# Evaluation, Diagnostics & Developer Tooling
+pytest>=8.2.0
+ruff>=0.4.0
+mypy>=1.10.0

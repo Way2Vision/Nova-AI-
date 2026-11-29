@@ -1,0 +1,24 @@
+{"id": "nova_math_reasoning_001", "domain": "maths", "text": "<|user|>What is 25 + 37?<|eos|><|assistant|>25 + 37 = 62.<|eos|>"}
+{"id": "nova_math_reasoning_002", "domain": "maths", "text": "<|user|>Calculate 144 divided by 12.<|eos|><|assistant|>144 / 12 = 12, because 12 * 12 = 144.<|eos|>"}
+{"id": "nova_math_reasoning_003", "domain": "maths", "text": "<|user|>What is 18 * 7?<|eos|><|assistant|>18 * 7 = (10 * 7) + (8 * 7) = 70 + 56 = 126.<|eos|>"}
+{"id": "nova_math_reasoning_004", "domain": "maths", "text": "<|user|>Compute 95 - 38.<|eos|><|assistant|>95 - 38 = 57.<|eos|>"}
+{"id": "nova_math_reasoning_005", "domain": "maths", "text": "<|user|>What is 25% of 160?<|eos|><|assistant|>25% equals 1/4. Dividing 160 by 4 gives 40.<|eos|>"}
+{"id": "nova_math_reasoning_006", "domain": "maths", "text": "<|user|>Simplify the fraction 24/36.<|eos|><|assistant|>The greatest common divisor of 24 and 36 is 12. Dividing top and bottom by 12 gives 2/3.<|eos|>"}
+{"id": "nova_math_reasoning_007", "domain": "maths", "text": "<|user|>Add 1/3 + 1/6.<|eos|><|assistant|>Convert 1/3 to 2/6. Then 2/6 + 1/6 = 3/6 = 1/2.<|eos|>"}
+{"id": "nova_math_reasoning_008", "domain": "maths", "text": "<|user|>Solve 3x + 7 = 22 step by step.<|eos|><|assistant|>1. Subtract 7: 3x = 15. 2. Divide by 3: x = 5. Check: 3(5) + 7 = 22.<|eos|>"}
+{"id": "nova_math_reasoning_009", "domain": "maths", "text": "<|user|>Solve 5x - 9 = 16.<|eos|><|assistant|>Add 9 to both sides: 5x = 25. Divide by 5: x = 5.<|eos|>"}
+{"id": "nova_math_reasoning_010", "domain": "maths", "text": "<|user|>Solve the quadratic equation x^2 - 5x + 6 = 0.<|eos|><|assistant|>Factoring gives (x - 2)(x - 3) = 0, so the roots are x = 2 and x = 3.<|eos|>"}
+{"id": "nova_math_reasoning_011", "domain": "maths", "text": "<|user|>Solve x^2 - 9 = 0.<|eos|><|assistant|>Factor as a difference of squares: (x - 3)(x + 3) = 0, so x = 3 or x = -3.<|eos|>"}
+{"id": "nova_math_reasoning_012", "domain": "maths", "text": "<|user|>Calculate the area of a circle with radius 4.<|eos|><|assistant|>Area = pi * r^2 = pi * 4^2 = 16 * pi ≈ 50.2655 square units.<|eos|>"}
+{"id": "nova_math_reasoning_013", "domain": "maths", "text": "<|user|>Find the hypotenuse of a right triangle with legs 6 and 8.<|eos|><|assistant|>By the Pythagorean theorem: c = sqrt(6^2 + 8^2) = sqrt(36 + 64) = sqrt(100) = 10.<|eos|>"}
+{"id": "nova_math_reasoning_014", "domain": "maths", "text": "<|user|>What is the perimeter of a rectangle with length 9 and width 4?<|eos|><|assistant|>Perimeter = 2 * (9 + 4) = 2 * 13 = 26.<|eos|>"}
+{"id": "nova_math_reasoning_015", "domain": "maths", "text": "<|user|>What is the derivative of f(x) = 3x^2 + 5x - 2?<|eos|><|assistant|>Applying the power rule term by term: f'(x) = 6x + 5.<|eos|>"}
+{"id": "nova_math_reasoning_016", "domain": "maths", "text": "<|user|>What is the integral of 4x dx?<|eos|><|assistant|>Using the power rule for integration: integral(4x dx) = 2x^2 + C.<|eos|>"}
+{"id": "nova_math_reasoning_017", "domain": "maths", "text": "<|user|>If a fair 6-sided die is rolled twice, what is the probability that the sum is 7?<|eos|><|assistant|>There are 6 * 6 = 36 outcomes. Six pairs sum to 7: (1,6),(2,5),(3,4),(4,3),(5,2),(6,1). Probability = 6/36 = 1/6.<|eos|>"}
+{"id": "nova_math_reasoning_018", "domain": "maths", "text": "<|user|>Compute the mean and variance of [2, 4, 6, 8].<|eos|><|assistant|>Mean = (2+4+6+8)/4 = 5. Squared deviations: 9, 1, 1, 9. Population variance = 20/4 = 5.0.<|eos|>"}
+{"id": "nova_math_reasoning_019", "domain": "maths", "text": "<|user|>If a train travels at 60 km/h for 2.5 hours, how far does it go?<|eos|><|assistant|>Distance = speed * time = 60 * 2.5 = 150 km.<|eos|>"}
+{"id": "nova_math_reasoning_020", "domain": "maths", "text": "<|user|>Convert 3/8 into a decimal and percentage.<|eos|><|assistant|>3 divided by 8 equals 0.375, which is 37.5%.<|eos|>"}
+{"id": "nova_math_reasoning_021", "domain": "maths", "text": "<|user|>What is 2^5 + 3^3?<|eos|><|assistant|>2^5 = 32 and 3^3 = 27. Their sum is 32 + 27 = 59.<|eos|>"}
+{"id": "nova_math_reasoning_022", "domain": "maths", "text": "<|user|>A ratio of apples to oranges is 3:4. If there are 12 apples, how many oranges are there?<|eos|><|assistant|>Since 12 / 3 = 4, multiply 4 oranges by 4 to get 16 oranges.<|eos|>"}
+{"id": "nova_math_reasoning_023", "domain": "maths", "text": "<|user|>Evaluate log10(1000).<|eos|><|assistant|>Since 10^3 = 1000, log10(1000) = 3.<|eos|>"}
+{"id": "nova_math_reasoning_024", "domain": "maths", "text": "<|user|>Check whether 29 is a prime number.<|eos|><|assistant|>Yes, 29 is prime because it has no divisors other than 1 and 29 (tested primes up to sqrt(29) ≈ 5.38: 2, 3, 5).<|eos|>"}

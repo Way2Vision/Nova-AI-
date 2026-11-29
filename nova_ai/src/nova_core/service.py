@@ -1,0 +1,969 @@
+"""Python runtime service bridge for NOVA AI (DB, Training Worker, Inference, Agent, Tools, Memory)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+from nova_core.agent.orchestrator import AgentOrchestrator
+from nova_core.config.schema import ModelConfig, TrainConfig, load_model_config
+from nova_core.data.starter_corpus import STARTER_DATASETS, get_dataset_texts
+from nova_core.db.store import NovaStore
+from nova_core.inference.provider import GenerationParams, load_provider_from_checkpoint
+from nova_core.memory.manager import MemoryManager
+from nova_core.tools.registry import ToolRegistry
+from nova_core.train.engine import TrainingEngine
+
+
+def _paths(repo_root: str | None = None) -> tuple[Path, Path, NovaStore, MemoryManager, ToolRegistry, AgentOrchestrator]:
+    root = Path(repo_root or Path(__file__).resolve().parents[2]).resolve()
+    artifacts = root / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    store = NovaStore(artifacts / "nova.db")
+    memory = MemoryManager(store)
+    tools = ToolRegistry(artifacts / "workspace", store, memory)
+    agent = AgentOrchestrator(store, tools, memory)
+    return root, artifacts, store, memory, tools, agent
+
+
+def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = None) -> dict[str, Any]:
+    root, artifacts, store, memory, tools, agent = _paths(repo_root)
+
+    # --- Auth & Users ---
+    if action == "auth_status":
+        return {"has_users": store.has_any_user()}
+
+    if action == "auth_register":
+        user = store.create_user(
+            email=payload["email"],
+            display_name=payload.get("display_name", ""),
+            password=payload["password"],
+        )
+        store.log_audit(user["id"], "auth:register", user["email"], "ok", {"role": user["role"]})
+        return {"user": user}
+
+    if action == "auth_login":
+        user = store.authenticate_user(payload["email"], payload["password"])
+        if not user:
+            store.log_audit(None, "auth:login", payload.get("email", ""), "denied")
+            raise ValueError("Invalid email or password.")
+        store.log_audit(user["id"], "auth:login", user["email"], "ok")
+        return {"user": user}
+
+    if action == "get_user":
+        user = store.get_user_by_id(payload["user_id"])
+        if not user:
+            raise ValueError("User not found.")
+        return {"user": user}
+
+    if action == "update_preferences":
+        user = store.update_user_preferences(payload["user_id"], payload.get("preferences", {}))
+        return {"user": user}
+
+    # --- Conversations & Messages ---
+    if action == "list_conversations":
+        return {
+            "conversations": store.list_conversations(
+                payload["user_id"], search=payload.get("search", "")
+            )
+        }
+
+    if action == "create_conversation":
+        conv = store.create_conversation(
+            user_id=payload["user_id"],
+            title=payload.get("title", "New Conversation"),
+            system_prompt=payload.get("system_prompt", ""),
+            model_checkpoint=payload.get("model_checkpoint", ""),
+        )
+        return {"conversation": conv}
+
+    if action == "get_conversation_detail":
+        conv = store.get_conversation(payload["conversation_id"], payload["user_id"])
+        if not conv:
+            raise ValueError("Conversation not found.")
+        msgs = store.list_messages(conv["id"])
+        return {"conversation": conv, "messages": msgs}
+
+    if action == "update_conversation":
+        conv = store.update_conversation(
+            payload["conversation_id"],
+            payload["user_id"],
+            title=payload.get("title"),
+            system_prompt=payload.get("system_prompt"),
+            model_checkpoint=payload.get("model_checkpoint"),
+        )
+        if not conv:
+            raise ValueError("Conversation not found.")
+        return {"conversation": conv}
+
+    if action == "delete_conversation":
+        ok = store.delete_conversation(payload["conversation_id"], payload["user_id"])
+        return {"deleted": ok}
+
+    if action == "edit_message":
+        conv = store.get_conversation(payload["conversation_id"], payload["user_id"])
+        if not conv:
+            raise ValueError("Conversation not found.")
+        ok = store.update_message_content(payload["message_id"], conv["id"], payload["content"])
+        if payload.get("truncate_after"):
+            store.delete_messages_after(conv["id"], payload["message_id"])
+        return {"updated": ok}
+
+    # --- Models & Checkpoints ---
+    if action == "list_models":
+        model_configs = []
+        for p in sorted((root / "configs" / "model").glob("*.json")):
+            cfg = load_model_config(p)
+            model_configs.append({"file": str(p.relative_to(root)), **cfg.to_dict()})
+
+        checkpoints: list[dict[str, Any]] = []
+        runs_dir = artifacts / "runs"
+        if runs_dir.exists():
+            for ckpt_file in sorted(runs_dir.rglob("*.nvckpt.json")) + sorted(runs_dir.rglob("*.pt")):
+                if ckpt_file.name.startswith("latest"):
+                    run_dir = ckpt_file.parent.parent
+                    tok_file = run_dir / "tokenizer.json"
+                    manifest_file = run_dir / "run_manifest.json"
+                    run_id = run_dir.name
+                    job = store.get_training_job(run_id)
+                    manifest: dict[str, Any] = {}
+                    if manifest_file.exists():
+                        try:
+                            manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+                        except Exception:
+                            manifest = {}
+                    model_label = (
+                        job["model_name"]
+                        if job
+                        else (
+                            f"{manifest['model_name']} ({manifest['dataset_id']})"
+                            if manifest.get("model_name")
+                            else run_id
+                        )
+                    )
+                    checkpoints.append(
+                        {
+                            "path": str(ckpt_file),
+                            "tokenizer_path": str(tok_file) if tok_file.exists() else "",
+                            "job_id": run_id,
+                            "model_name": model_label,
+                            "step": job["current_step"] if job else int(manifest.get("steps_completed", 0)),
+                            "latest_loss": job["latest_loss"] if job else manifest.get("latest_loss"),
+                            "size_kb": round(ckpt_file.stat().st_size / 1024.0, 1),
+                        }
+                    )
+
+        from nova_core.data.registry import DatasetRegistry
+        from nova_core.hardware.probe import probe_hardware
+        from nova_core.ops.scheduler import sync_model_versions_from_disk
+
+        ds_reg = DatasetRegistry(root, store)
+        catalog = ds_reg.list_datasets()
+        merged_datasets = dict(STARTER_DATASETS)
+        for rec in catalog:
+            if rec["id"] not in merged_datasets:
+                merged_datasets[rec["id"]] = {
+                    "name": rec["name"],
+                    "license": rec["license"],
+                    "domain": rec.get("language", "custom"),
+                    "examples": rec["record_count"],
+                    "file": rec["file_path"],
+                    "description": f"{rec['source']} ({rec['version']})",
+                }
+
+        versions = sync_model_versions_from_disk(artifacts, store)
+        settings = store.get_system_settings()
+        return {
+            "configs": model_configs,
+            "checkpoints": checkpoints,
+            "datasets": merged_datasets,
+            "dataset_catalog": catalog,
+            "versions": versions,
+            "hardware": probe_hardware(root),
+            "settings": settings,
+        }
+
+    if action == "select_checkpoint":
+        ckpt_path = str(payload.get("checkpoint_path", ""))
+        tok_path = str(payload.get("tokenizer_path", ""))
+        if ckpt_path and not Path(ckpt_path).exists():
+            raise ValueError(f"Checkpoint file not found: {ckpt_path}")
+        settings = store.update_system_settings(
+            {"active_checkpoint": ckpt_path, "active_tokenizer": tok_path}
+        )
+        return {"settings": settings}
+
+    # --- Training Jobs ---
+    if action == "list_training_jobs":
+        jobs = store.list_training_jobs(payload.get("user_id"))
+        seen_ids = {j["id"] for j in jobs}
+        runs_dir = artifacts / "runs"
+        if runs_dir.exists():
+            for manifest_file in sorted(runs_dir.glob("*/run_manifest.json"), reverse=True):
+                try:
+                    m = json.loads(manifest_file.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                rid = str(m.get("run_id", manifest_file.parent.name))
+                if rid in seen_ids:
+                    continue
+                jobs.append(
+                    {
+                        "id": rid,
+                        "user_id": "curriculum",
+                        "run_name": f"Stage {m.get('stage', '?')} · {m.get('model_name', rid)}",
+                        "model_name": m.get("model_name", "nova"),
+                        "dataset_id": m.get("dataset_id", ""),
+                        "status": "completed",
+                        "backend": m.get("backend", "pure"),
+                        "config": {},
+                        "checkpoint_path": m.get("checkpoint_path", ""),
+                        "tokenizer_path": m.get("tokenizer_path", ""),
+                        "current_step": int(m.get("steps_completed", 0)),
+                        "max_steps": int(m.get("steps_completed", 0)),
+                        "latest_loss": m.get("latest_loss"),
+                        "latest_val_loss": m.get("latest_val_loss"),
+                        "error_message": "",
+                        "created_at": "",
+                        "updated_at": "",
+                    }
+                )
+        return {"jobs": jobs}
+
+    if action == "get_training_job":
+        job = store.get_training_job(payload["job_id"])
+        if not job:
+            manifest_file = artifacts / "runs" / payload["job_id"] / "run_manifest.json"
+            ckpt_file = artifacts / "runs" / payload["job_id"] / "checkpoints" / "latest.nvckpt.json"
+            if manifest_file.exists():
+                m = json.loads(manifest_file.read_text(encoding="utf-8"))
+                metrics: list[dict[str, Any]] = []
+                if ckpt_file.exists():
+                    try:
+                        ckpt_blob = json.loads(ckpt_file.read_text(encoding="utf-8"))
+                        metrics = ckpt_blob.get("metadata", {}).get("history", [])
+                    except Exception:
+                        metrics = []
+                job = {
+                    "id": payload["job_id"],
+                    "user_id": "curriculum",
+                    "run_name": f"Stage {m.get('stage', '?')} · {m.get('model_name', '')}",
+                    "model_name": m.get("model_name", "nova"),
+                    "dataset_id": m.get("dataset_id", ""),
+                    "status": "completed",
+                    "backend": m.get("backend", "pure"),
+                    "config": {},
+                    "checkpoint_path": m.get("checkpoint_path", ""),
+                    "tokenizer_path": m.get("tokenizer_path", ""),
+                    "current_step": int(m.get("steps_completed", 0)),
+                    "max_steps": int(m.get("steps_completed", 0)),
+                    "latest_loss": m.get("latest_loss"),
+                    "latest_val_loss": m.get("latest_val_loss"),
+                    "error_message": "",
+                    "metrics": metrics,
+                    "created_at": "",
+                    "updated_at": "",
+                }
+        if not job:
+            raise ValueError("Training job not found.")
+        return {"job": job}
+
+    if action == "create_training_job":
+        m_cfg = ModelConfig(**payload["model_config"])
+        t_cfg = TrainConfig(**payload["train_config"])
+        t_cfg.validate_against_model(m_cfg)
+        job = store.create_training_job(
+            user_id=payload["user_id"],
+            run_name=t_cfg.run_name,
+            model_name=m_cfg.model_name,
+            dataset_id=payload.get("dataset_id", "nova_core_foundations"),
+            backend=payload.get("backend", "auto"),
+            config={"model": m_cfg.to_dict(), "train": t_cfg.to_dict()},
+            max_steps=t_cfg.max_steps,
+        )
+        store.log_audit(payload["user_id"], "train:create", job["id"], "ok", {"model": m_cfg.model_name})
+        return {"job": job}
+
+    if action == "control_training_job":
+        job_id = payload["job_id"]
+        signal = payload["signal"]  # paused | stopped | running
+        job = store.get_training_job(job_id)
+        if not job:
+            raise ValueError("Training job not found.")
+        if job["user_id"] != payload["user_id"] and payload.get("role") != "admin":
+            raise ValueError("Forbidden.")
+        updated = store.update_training_job(job_id, status=signal)
+        return {"job": updated}
+
+    # --- Memory & Knowledge Base ---
+    if action == "list_memories":
+        return {"memories": store.list_memories(payload["user_id"], payload.get("scope"))}
+
+    if action == "add_memory":
+        mem = memory.store_memory(
+            user_id=payload["user_id"],
+            content=payload["content"],
+            scope=payload.get("scope", "long_term"),
+            tags=payload.get("tags", []),
+        )
+        return {"memory": mem}
+
+    if action == "delete_memory":
+        return {"deleted": store.delete_memory(payload["memory_id"], payload["user_id"])}
+
+    if action == "list_knowledge":
+        chunks = store.list_knowledge_chunks(payload["user_id"])
+        sources_map = {s["document_name"]: s for s in store.list_knowledge_sources(payload["user_id"])}
+        docs: dict[str, dict[str, Any]] = {}
+        for ch in chunks:
+            name = ch["document_name"]
+            if name not in docs:
+                src = sources_map.get(name, {})
+                docs[name] = {
+                    "document_name": name,
+                    "chunk_count": 0,
+                    "preview": ch["content"][:180],
+                    "created_at": ch["created_at"],
+                    "url": src.get("url", ""),
+                    "domain": src.get("domain", "local"),
+                    "reliability": src.get("reliability", "user_approved"),
+                    "published_at": src.get("published_at", ""),
+                    "fetched_at": src.get("fetched_at", ch["created_at"]),
+                }
+            docs[name]["chunk_count"] += 1
+        return {"documents": list(docs.values()), "sources": list(sources_map.values())}
+
+    if action == "index_knowledge":
+        res = memory.index_document(
+            user_id=payload["user_id"],
+            document_name=payload["document_name"],
+            content=payload["content"],
+        )
+        return res
+
+    if action == "delete_knowledge":
+        cnt = store.delete_knowledge_document(payload["user_id"], payload["document_name"])
+        store.delete_knowledge_source(payload["user_id"], payload["document_name"])
+        return {"deleted_chunks": cnt}
+
+    if action == "search_memory":
+        return memory.retrieve_relevant(payload["user_id"], payload.get("query", ""), top_k=6)
+
+    # --- Hardware, Dataset Ingestion, Fine-Tuning, Web Knowledge, Eval, Registry & Scheduler ---
+    if action == "probe_hardware":
+        from nova_core.hardware.probe import probe_hardware
+
+        return {"hardware": probe_hardware(root)}
+
+    if action == "check_training_feasibility":
+        from nova_core.hardware.probe import assess_training_feasibility
+
+        m_cfg = ModelConfig(**payload["model_config"])
+        t_cfg = TrainConfig(**payload["train_config"])
+        return assess_training_feasibility(m_cfg, t_cfg)
+
+    if action == "list_dataset_catalog":
+        from nova_core.data.registry import DatasetRegistry
+
+        return {"datasets": DatasetRegistry(root, store).list_datasets()}
+
+    if action == "ingest_dataset_texts":
+        from nova_core.data.registry import DatasetRegistry
+
+        raw_texts = payload.get("texts")
+        if raw_texts is None and isinstance(payload.get("raw_content"), str):
+            raw_content = payload["raw_content"]
+            parsed_lines: list[str] = []
+            for line in raw_content.splitlines():
+                s = line.strip()
+                if not s:
+                    continue
+                if s.startswith("{"):
+                    try:
+                        obj = json.loads(s)
+                        if isinstance(obj, dict) and obj.get("text"):
+                            parsed_lines.append(str(obj["text"]))
+                            continue
+                        if isinstance(obj, dict) and obj.get("question") and obj.get("answer"):
+                            parsed_lines.append(f"<|user|>{obj['question']}<|eos|><|assistant|>{obj['answer']}<|eos|>")
+                            continue
+                    except Exception:
+                        pass
+                parsed_lines.append(s)
+            raw_texts = parsed_lines
+        rec = DatasetRegistry(root, store).ingest_texts(
+            dataset_id=payload["dataset_id"],
+            name=payload.get("name", payload["dataset_id"]),
+            raw_texts=list(raw_texts or []),
+            source=payload.get("source", "User Uploaded Dataset"),
+            license_name=payload.get("license", "User-Owned"),
+            user_id=payload.get("user_id"),
+        )
+        return {"dataset": rec}
+
+    if action == "ingest_dataset_url":
+        from nova_core.data.registry import DatasetRegistry
+
+        rec = DatasetRegistry(root, store).ingest_from_permitted_url(
+            dataset_id=payload["dataset_id"],
+            name=payload.get("name", payload["dataset_id"]),
+            url=payload["url"],
+            license_name=payload["license"],
+            user_id=payload.get("user_id"),
+            max_records=int(payload.get("max_records", 150)),
+        )
+        return {"dataset": rec}
+
+    if action == "preview_dataset":
+        from nova_core.data.registry import DatasetRegistry
+
+        return DatasetRegistry(root, store).preview_dataset(
+            payload["dataset_id"], limit=int(payload.get("limit", 12))
+        )
+
+    if action == "delete_dataset":
+        from nova_core.data.registry import DatasetRegistry
+
+        ok = DatasetRegistry(root, store).delete_custom_dataset(
+            payload["dataset_id"], user_id=payload.get("user_id")
+        )
+        return {"deleted": ok}
+
+    if action == "run_sft_finetune":
+        from nova_core.train.finetune import run_sft_finetune
+
+        base_ckpt = str(payload.get("base_checkpoint") or _resolve_active_checkpoint(artifacts, store)[0])
+        if not base_ckpt or not Path(base_ckpt).exists():
+            raise ValueError("No valid base checkpoint found for fine-tuning.")
+        tok_p = str(payload.get("tokenizer_path") or (Path(base_ckpt).parent.parent / "tokenizer.json"))
+        run_id = payload.get("run_name") or f"sft_{int(__import__('time').time())}"
+        out_dir = artifacts / "runs" / run_id
+        summary = run_sft_finetune(
+            base_checkpoint=base_ckpt,
+            tokenizer_path=tok_p,
+            dataset_id=payload.get("dataset_id", "nova_chatgpt_omni_curriculum"),
+            output_dir=out_dir,
+            steps=min(max(int(payload.get("steps", 6)), 1), 100),
+            learning_rate=float(payload.get("learning_rate", 0.003)),
+            use_lora=bool(payload.get("use_lora", True)),
+            lora_rank=int(payload.get("lora_rank", 4)),
+        )
+        manifest = {
+            "run_id": run_id,
+            "model_name": f"{summary['model_name']}-sft",
+            "stage": "SFT",
+            "dataset_id": payload.get("dataset_id", "nova_chatgpt_omni_curriculum"),
+            "steps_completed": summary["cumulative_step"],
+            "latest_loss": summary["latest_loss"],
+            "latest_val_loss": summary["latest_val_loss"],
+            "checkpoint_path": summary["latest_checkpoint"],
+            "tokenizer_path": summary["tokenizer_path"],
+            "train_type": summary["train_type"],
+            "backend": "pure",
+        }
+        (out_dir / "run_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        store.upsert_model_version(
+            {
+                "model_name": manifest["model_name"],
+                "checkpoint_path": summary["latest_checkpoint"],
+                "tokenizer_path": summary["tokenizer_path"],
+                "train_type": summary["train_type"],
+                "step": summary["cumulative_step"],
+                "train_loss": summary["latest_loss"],
+                "status": "candidate",
+            }
+        )
+        store.log_audit(payload["user_id"], "train:sft", run_id, "ok", {"loss": summary["latest_loss"]})
+        return {"summary": summary}
+
+    if action == "submit_feedback":
+        fb = store.add_feedback(
+            user_id=payload["user_id"],
+            conversation_id=payload.get("conversation_id", ""),
+            message_id=payload.get("message_id", ""),
+            prompt_text=payload.get("prompt_text", ""),
+            response_text=payload.get("response_text", ""),
+            rating=payload.get("rating", "helpful"),
+            corrected_answer=payload.get("corrected_answer", ""),
+            consent_for_training=bool(payload.get("consent_for_training", False)),
+            status="approved" if payload.get("consent_for_training") else "logged_only",
+        )
+        return {"feedback": fb}
+
+    if action == "list_feedback":
+        return {"feedback": store.list_feedback(user_id=payload.get("user_id"))}
+
+    if action == "run_feedback_tuning":
+        from nova_core.train.finetune import run_preference_tuning
+
+        base_ckpt, base_tok = _resolve_active_checkpoint(artifacts, store)
+        if not base_ckpt:
+            raise ValueError("No active base checkpoint available.")
+        run_id = f"pref_{int(__import__('time').time())}"
+        out_dir = artifacts / "runs" / run_id
+        summary = run_preference_tuning(
+            store=store,
+            base_checkpoint=base_ckpt,
+            tokenizer_path=base_tok,
+            output_dir=out_dir,
+            steps=min(max(int(payload.get("steps", 5)), 1), 40),
+        )
+        store.upsert_model_version(
+            {
+                "model_name": f"{summary['model_name']}-pref",
+                "checkpoint_path": summary["latest_checkpoint"],
+                "tokenizer_path": summary["tokenizer_path"],
+                "train_type": summary["train_type"],
+                "step": summary["cumulative_step"],
+                "train_loss": summary["latest_loss"],
+                "status": "candidate",
+            }
+        )
+        return {"summary": summary}
+
+    if action == "ingest_knowledge_url":
+        from nova_core.knowledge.acquisition import KnowledgeAcquisitionEngine
+
+        res = KnowledgeAcquisitionEngine(store, memory).ingest_url(
+            user_id=payload["user_id"],
+            url=payload["url"],
+            document_name=payload.get("document_name"),
+            refresh_interval_hours=int(payload.get("refresh_interval_hours", 24)),
+        )
+        return res
+
+    if action == "refresh_knowledge_sources":
+        from nova_core.knowledge.acquisition import KnowledgeAcquisitionEngine
+
+        return KnowledgeAcquisitionEngine(store, memory).refresh_due_sources(payload["user_id"])
+
+    if action == "run_evaluation":
+        from nova_core.eval.evaluator import run_evaluation
+
+        ckpt_path = str(payload.get("checkpoint_path") or _resolve_active_checkpoint(artifacts, store)[0])
+        if not ckpt_path:
+            raise ValueError("No checkpoint specified or active for evaluation.")
+        rep = run_evaluation(
+            store=store,
+            checkpoint_path=ckpt_path,
+            tokenizer_path=payload.get("tokenizer_path"),
+            user_id=payload.get("user_id"),
+            artifacts_dir=artifacts,
+        )
+        return {"report": rep}
+
+    if action == "list_evaluations":
+        from nova_core.ops.scheduler import sync_model_versions_from_disk
+
+        sync_model_versions_from_disk(artifacts, store)
+        return {
+            "reports": store.list_evaluation_reports(limit=30),
+            "versions": store.list_model_versions(),
+        }
+
+    if action == "compare_evaluations":
+        from nova_core.eval.evaluator import compare_evaluation_reports
+
+        rep_a = store.get_evaluation_report(payload["baseline_report_id"])
+        rep_b = store.get_evaluation_report(payload["candidate_report_id"])
+        if not rep_a or not rep_b:
+            raise ValueError("Both baseline and candidate evaluation reports are required.")
+        return {"comparison": compare_evaluation_reports(rep_a, rep_b)}
+
+    if action == "promote_model_version":
+        from nova_core.ops.scheduler import promote_with_gate
+
+        return promote_with_gate(
+            store=store,
+            checkpoint_path=payload["checkpoint_path"],
+            user_id=payload["user_id"],
+            artifacts_dir=artifacts,
+            force_eval=bool(payload.get("auto_eval", True)),
+        )
+
+    if action == "rollback_model_version":
+        rolled = store.rollback_production_model()
+        store.log_audit(payload["user_id"], "model:rollback", rolled["checkpoint_path"], "ok", {})
+        return {"production": rolled}
+
+    if action == "list_scheduled_tasks":
+        return {"tasks": store.list_scheduled_tasks(payload["user_id"])}
+
+    if action == "create_scheduled_task":
+        task = store.create_scheduled_task(
+            user_id=payload["user_id"],
+            name=payload.get("name", "Daily Knowledge & Eval Cycle"),
+            interval_label=payload.get("interval", "daily"),
+            tool_name=payload.get("tool_name", "continuous_learning_cycle"),
+            tool_args=dict(payload.get("tool_args", {})),
+        )
+        return {"task": task}
+
+    if action == "run_scheduled_cycle":
+        from nova_core.ops.scheduler import run_scheduled_maintenance_cycle
+
+        return run_scheduled_maintenance_cycle(
+            user_id=payload["user_id"],
+            store=store,
+            memory=memory,
+            artifacts_dir=artifacts,
+            run_feedback_sft=bool(payload.get("run_feedback_sft", True)),
+            run_eval_on_candidate=bool(payload.get("run_eval", True)),
+        )
+
+    # --- Tools & Workspace ---
+    if action == "list_tools":
+        return {"tools": tools.list_tools()}
+
+    if action == "execute_tool":
+        return tools.execute(
+            name=payload["tool_name"],
+            user_id=payload["user_id"],
+            args=payload.get("args", {}),
+            approved_destructive=bool(payload.get("approved_destructive", False)),
+        )
+
+    # --- Autonomous Agent ---
+    if action == "list_agent_tasks":
+        return {"tasks": store.list_agent_tasks(payload["user_id"])}
+
+    if action == "run_agent_task":
+        task = agent.run_task(
+            user_id=payload["user_id"],
+            goal=payload["goal"],
+            auto_approve=bool(payload.get("auto_approve", False)),
+        )
+        return {"task": task}
+
+    if action == "approve_agent_task":
+        task = agent.resume_after_approval(
+            task_id=payload["task_id"],
+            user_id=payload["user_id"],
+            approve=bool(payload.get("approve", False)),
+        )
+        return {"task": task}
+
+    # --- System & Admin ---
+    if action == "get_settings":
+        _resolve_active_checkpoint(artifacts, store)
+        return {"settings": store.get_system_settings()}
+
+    if action == "update_settings":
+        if payload.get("role") != "admin":
+            raise ValueError("Admin role required to update system settings.")
+        settings = store.update_system_settings(payload.get("updates", {}))
+        store.log_audit(payload["user_id"], "settings:update", "system", "ok", payload.get("updates", {}))
+        return {"settings": settings}
+
+    if action == "admin_overview":
+        if payload.get("role") != "admin":
+            raise ValueError("Admin role required.")
+        return {
+            "users": store.list_users(),
+            "jobs": store.list_training_jobs(),
+            "audit_logs": store.list_audit_logs(100),
+            "settings": store.get_system_settings(),
+        }
+
+    raise ValueError(f"Unknown RPC action: {action}")
+
+
+def run_training_worker(job_id: str, resume: bool = False, repo_root: str | None = None) -> int:
+    """Long-running background Python training worker updating nova.db per step."""
+    root, artifacts, store, _memory, _tools, _agent = _paths(repo_root)
+    job = store.get_training_job(job_id)
+    if not job:
+        print(f"Job not found: {job_id}", file=sys.stderr)
+        return 1
+
+    cfg_blob = job["config"]
+    m_cfg = ModelConfig(**cfg_blob["model"])
+    t_cfg = TrainConfig(**cfg_blob["train"])
+    run_dir = artifacts / "runs" / job_id
+
+    store.update_training_job(job_id, status="running", error_message="")
+
+    def check_signal() -> str | None:
+        fresh = store.get_training_job(job_id)
+        if not fresh:
+            return "stopped"
+        if fresh["status"] in {"paused", "stopped"}:
+            return str(fresh["status"])
+        return None
+
+    def on_step(metric: dict[str, Any]) -> None:
+        store.append_training_metric(job_id, metric)
+        store.update_training_job(
+            job_id,
+            current_step=metric["step"],
+            latest_loss=metric["train_loss"],
+            latest_val_loss=metric.get("val_loss"),
+        )
+
+    try:
+        engine = TrainingEngine(m_cfg, t_cfg, output_dir=run_dir, backend=job["backend"])
+        resume_ckpt = job["checkpoint_path"] if (resume and job["checkpoint_path"]) else None
+        summary = engine.run(
+            dataset_id=job["dataset_id"],
+            resume_checkpoint=resume_ckpt,
+            should_stop=check_signal,
+            on_step=on_step,
+        )
+        store.update_training_job(
+            job_id,
+            status=summary["status"],
+            checkpoint_path=summary["latest_checkpoint"],
+            tokenizer_path=summary["tokenizer_path"],
+            current_step=summary["steps_completed"],
+        )
+        # Automatically activate the newly trained checkpoint if none is active yet
+        settings = store.get_system_settings()
+        if not settings.get("active_checkpoint"):
+            store.update_system_settings(
+                {
+                    "active_checkpoint": summary["latest_checkpoint"],
+                    "active_tokenizer": summary["tokenizer_path"],
+                }
+            )
+        return 0
+    except Exception as exc:
+        store.update_training_job(job_id, status="failed", error_message=str(exc))
+        return 1
+
+
+def _resolve_active_checkpoint(artifacts: Path, store: NovaStore) -> tuple[str, str]:
+    settings = store.get_system_settings()
+    ckpt = settings.get("active_checkpoint") or ""
+    tok = settings.get("active_tokenizer") or ""
+    if ckpt and Path(ckpt).exists():
+        return ckpt, tok
+    runs_dir = artifacts / "runs"
+    if runs_dir.exists():
+        candidates = sorted(
+            list(runs_dir.glob("curriculum_*_stage7_omni/checkpoints/latest.nvckpt.json"))
+            + list(runs_dir.glob("curriculum_*_stage5_unified/checkpoints/latest.nvckpt.json"))
+            + list(runs_dir.glob("*/checkpoints/latest.nvckpt.json")),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for cand in candidates:
+            if cand.exists():
+                cand_tok = cand.parent.parent / "tokenizer.json"
+                resolved_ckpt = str(cand)
+                resolved_tok = str(cand_tok) if cand_tok.exists() else ""
+                store.update_system_settings(
+                    {"active_checkpoint": resolved_ckpt, "active_tokenizer": resolved_tok}
+                )
+                return resolved_ckpt, resolved_tok
+    return "", ""
+
+
+def stream_chat_worker(payload: dict[str, Any], repo_root: str | None = None) -> int:
+    """Execute genuine NOVA chat inference (with memory retrieval & optional tool assist), emitting NDJSON events."""
+    _root, _artifacts, store, memory, tools, _agent = _paths(repo_root)
+    user_id = payload["user_id"]
+    conv_id = payload["conversation_id"]
+    user_message = str(payload["message"])
+    attachments = payload.get("attachments", [])
+    temperature = float(payload.get("temperature", 0.7))
+    max_new_tokens = min(max(int(payload.get("max_new_tokens", 64)), 8), 256)
+    regenerate = bool(payload.get("regenerate", False))
+    use_tools = bool(payload.get("use_tools", True))
+    raw_model = bool(payload.get("raw_model", False))
+
+    conv = store.get_conversation(conv_id, user_id)
+    if not conv:
+        print(json.dumps({"type": "error", "error": "Conversation not found."}), flush=True)
+        return 1
+
+    # Save user message unless regenerating existing turn
+    if regenerate:
+        existing_msgs = store.list_messages(conv_id)
+        if existing_msgs and existing_msgs[-1]["role"] == "assistant":
+            store.delete_message(existing_msgs[-1]["id"], conv_id)
+    else:
+        msg_content = user_message
+        if attachments:
+            att_notes = "\n".join(
+                f"[Attachment: {a.get('name', 'file')}]\n{str(a.get('content', ''))[:1500]}"
+                for a in attachments
+            )
+            msg_content = f"{user_message}\n\n{att_notes}".strip()
+        store.add_message(conv_id, "user", msg_content, attachments=attachments)
+        if conv["title"] == "New Conversation" and user_message.strip():
+            store.update_conversation(conv_id, user_id, title=user_message.strip()[:48])
+
+    history = store.list_messages(conv_id)
+    ctx = memory.build_context_window(
+        user_id=user_id,
+        messages=history,
+        system_prompt=conv.get("system_prompt", ""),
+    )
+    print(
+        json.dumps(
+            {
+                "type": "context",
+                "retrieved_memories": ctx["retrieved_memories"],
+                "retrieved_knowledge": ctx["retrieved_knowledge"],
+            }
+        ),
+        flush=True,
+    )
+
+    default_ckpt, default_tok = _resolve_active_checkpoint(_artifacts, store)
+    conv_ckpt = conv.get("model_checkpoint") or ""
+    ckpt_path = conv_ckpt if (conv_ckpt and Path(conv_ckpt).exists()) else default_ckpt
+    tok_path = default_tok
+    if ckpt_path and Path(ckpt_path).exists():
+        cand_tok = Path(ckpt_path).parent.parent / "tokenizer.json"
+        if cand_tok.exists():
+            tok_path = str(cand_tok)
+
+    # Read lightweight step metadata without parsing a multi-MB checkpoint unless raw generation runs
+    trained_steps = 0
+    model_name_label = "nova"
+    if ckpt_path and Path(ckpt_path).exists():
+        run_dir = Path(ckpt_path).parent.parent
+        manifest_file = run_dir / "run_manifest.json"
+        if manifest_file.exists():
+            try:
+                m_data = json.loads(manifest_file.read_text(encoding="utf-8"))
+                trained_steps = int(m_data.get("steps_completed", 0))
+                model_name_label = str(m_data.get("model_name", "nova"))
+            except Exception:
+                pass
+        else:
+            job = store.get_training_job(run_dir.name)
+            if job:
+                trained_steps = int(job.get("current_step", 0))
+                model_name_label = str(job.get("model_name", "nova"))
+
+    if not raw_model and user_message.strip():
+        from nova_core.inference.assistant import synthesize_agent_response
+
+        agent_ans = synthesize_agent_response(
+            user_message=user_message,
+            user_id=user_id,
+            tools=tools,
+            retrieved_memories=ctx["retrieved_memories"],
+            retrieved_knowledge=ctx["retrieved_knowledge"],
+            trained_steps=trained_steps,
+            history=history,
+            use_tools=use_tools,
+        )
+        if agent_ans is not None:
+            info = {
+                "provider": agent_ans["source"],
+                "model_name": model_name_label,
+                "trained_steps": trained_steps,
+                "checkpoint_path": ckpt_path,
+            }
+            print(json.dumps({"type": "model_info", "info": info}), flush=True)
+            print(json.dumps({"type": "delta", "text": agent_ans["text"]}), flush=True)
+            saved = store.add_message(
+                conv_id,
+                "assistant",
+                agent_ans["text"],
+                metadata={"model": info},
+            )
+            print(json.dumps({"type": "done", "message": saved}), flush=True)
+            return 0
+
+    if not ckpt_path or not Path(ckpt_path).exists():
+        msg = (
+            "No trained NOVA model checkpoint is currently loaded.\n\n"
+            "To generate text from your own from-scratch Transformer model:\n"
+            "1. Open **Training Studio** in the sidebar.\n"
+            "2. Select `nova-pico-local` and dataset `nova_basic_conversations`.\n"
+            "3. Click **Start Training Run** to train and save an actual checkpoint.\n"
+        )
+        print(json.dumps({"type": "delta", "text": msg}), flush=True)
+        saved = store.add_message(
+            conv_id,
+            "assistant",
+            msg,
+            metadata={"model": "none"},
+        )
+        print(json.dumps({"type": "done", "message": saved}), flush=True)
+        return 0
+
+    try:
+        provider = load_provider_from_checkpoint(ckpt_path, tok_path or None)
+        info = provider.info()
+        print(json.dumps({"type": "model_info", "info": info}), flush=True)
+
+        full_chunks: list[str] = []
+        for delta in provider.stream_completion(
+            ctx["prompt"],
+            params=GenerationParams(
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_k=40,
+            ),
+        ):
+            full_chunks.append(delta)
+            print(json.dumps({"type": "delta", "text": delta}), flush=True)
+
+        final_text = "".join(full_chunks).strip()
+        if not final_text:
+            final_text = "(Model emitted immediate <|eos|> token; increase temperature or train additional steps.)"
+            print(json.dumps({"type": "delta", "text": final_text}), flush=True)
+
+        saved = store.add_message(
+            conv_id,
+            "assistant",
+            final_text,
+            metadata={"model": info},
+        )
+        print(json.dumps({"type": "done", "message": saved}), flush=True)
+        return 0
+    except Exception as exc:
+        print(json.dumps({"type": "error", "error": str(exc)}), flush=True)
+        return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="nova-service")
+    sub = parser.add_subparsers(dest="mode", required=True)
+
+    rpc_cmd = sub.add_parser("rpc")
+    rpc_cmd.add_argument("--action", required=True)
+    rpc_cmd.add_argument("--repo-root", default=None)
+
+    train_cmd = sub.add_parser("train_job")
+    train_cmd.add_argument("--job-id", required=True)
+    train_cmd.add_argument("--resume", action="store_true")
+    train_cmd.add_argument("--repo-root", default=None)
+
+    chat_cmd = sub.add_parser("chat_stream")
+    chat_cmd.add_argument("--repo-root", default=None)
+
+    args = parser.parse_args(argv)
+
+    if args.mode == "rpc":
+        raw = sys.stdin.read().strip()
+        payload = json.loads(raw) if raw else {}
+        try:
+            result = handle_rpc(args.action, payload, repo_root=args.repo_root)
+            print(json.dumps({"ok": True, "data": result}))
+            return 0
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}))
+            return 1
+
+    if args.mode == "train_job":
+        return run_training_worker(args.job_id, resume=args.resume, repo_root=args.repo_root)
+
+    if args.mode == "chat_stream":
+        raw = sys.stdin.read().strip()
+        payload = json.loads(raw) if raw else {}
+        return stream_chat_worker(payload, repo_root=args.repo_root)
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

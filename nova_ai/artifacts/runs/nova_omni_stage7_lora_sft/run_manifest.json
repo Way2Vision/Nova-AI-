@@ -1,0 +1,13 @@
+{
+  "run_id": "nova_omni_stage7_lora_sft",
+  "model_name": "nova-omni-curriculum-lora-sft",
+  "stage": "SFT",
+  "dataset_id": "nova_chatgpt_omni_curriculum",
+  "steps_completed": 52,
+  "latest_loss": 6.48995,
+  "latest_val_loss": 5.99376,
+  "checkpoint_path": "/app/applet/nova_ai/artifacts/runs/nova_omni_stage7_lora_sft/checkpoints/latest.nvckpt.json",
+  "tokenizer_path": "/app/applet/nova_ai/artifacts/runs/nova_omni_stage7_lora_sft/tokenizer.json",
+  "train_type": "lora_sft",
+  "backend": "pure"
+}

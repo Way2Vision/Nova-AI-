@@ -1,0 +1,37 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nova_ai
+      POSTGRES_USER: nova
+      POSTGRES_PASSWORD: ${NOVA_POSTGRES_PASSWORD:-change_me_before_prod}
+    volumes:
+      - nova_pgdata:/var/lib/postgresql/data
+      - ./src/nova_core/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nova -d nova_ai"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  nova-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NOVA_ENV: production
+      NOVA_POSTGRES_DSN: postgresql://nova:${NOVA_POSTGRES_PASSWORD:-change_me_before_prod}@postgres:5432/nova_ai
+      NOVA_SESSION_SECRET: ${NOVA_SESSION_SECRET:?Set NOVA_SESSION_SECRET in .env}
+    volumes:
+      - nova_artifacts:/app/artifacts
+    ports:
+      - "8000:8000"
+
+volumes:
+  nova_pgdata:
+  nova_artifacts:

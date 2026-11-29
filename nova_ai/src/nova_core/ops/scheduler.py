@@ -1,0 +1,169 @@
+"""Automated training & knowledge scheduler, gated promotion, and model rollback controller."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from nova_core.db.store import NovaStore
+from nova_core.eval.evaluator import run_evaluation
+from nova_core.knowledge.acquisition import KnowledgeAcquisitionEngine
+from nova_core.memory.manager import MemoryManager
+from nova_core.train.finetune import prepare_preference_dataset, run_preference_tuning
+
+
+def sync_model_versions_from_disk(artifacts_dir: Path, store: NovaStore) -> list[dict[str, Any]]:
+    """Discover trained checkpoints on disk and register them cleanly in model_versions."""
+    runs_dir = artifacts_dir / "runs"
+    settings = store.get_system_settings()
+    active_ckpt = settings.get("active_checkpoint", "")
+    prod_ckpt = settings.get("production_checkpoint", "")
+
+    if runs_dir.exists():
+        for ckpt in sorted(runs_dir.rglob("latest*.nvckpt.json")) + sorted(runs_dir.rglob("latest*.pt")):
+            run_dir = ckpt.parent.parent
+            tok_file = run_dir / "tokenizer.json"
+            manifest_file = run_dir / "run_manifest.json"
+            job = store.get_training_job(run_dir.name)
+            m_name = run_dir.name
+            step = 0
+            loss = None
+            train_type = "pretrain"
+            if job:
+                m_name = job["model_name"]
+                step = int(job["current_step"])
+                loss = job["latest_loss"]
+            elif manifest_file.exists():
+                try:
+                    m = json.loads(manifest_file.read_text(encoding="utf-8"))
+                    m_name = str(m.get("model_name", m_name))
+                    step = int(m.get("steps_completed", 0))
+                    loss = m.get("latest_loss")
+                    train_type = str(m.get("train_type", "curriculum"))
+                except Exception:
+                    pass
+            is_prod = str(ckpt) == (prod_ckpt or active_ckpt)
+            store.upsert_model_version(
+                {
+                    "model_name": m_name,
+                    "checkpoint_path": str(ckpt),
+                    "tokenizer_path": str(tok_file) if tok_file.exists() else "",
+                    "train_type": train_type,
+                    "step": step,
+                    "train_loss": loss,
+                    "status": "production" if is_prod else None,
+                }
+            )
+    return store.list_model_versions()
+
+
+def promote_with_gate(
+    *,
+    store: NovaStore,
+    checkpoint_path: str,
+    user_id: str,
+    artifacts_dir: Path,
+    force_eval: bool = True,
+) -> dict[str, Any]:
+    """Promote candidate model ONLY if it has a passing evaluation report (never blind promotion)."""
+    sync_model_versions_from_disk(artifacts_dir, store)
+    versions = {v["checkpoint_path"]: v for v in store.list_model_versions()}
+    ver = versions.get(checkpoint_path)
+    if not ver:
+        raise ValueError(f"Checkpoint not registered: {checkpoint_path}")
+
+    report_id = ver.get("eval_report_id") or ""
+    report = store.get_evaluation_report(report_id) if report_id else None
+    if not report and force_eval:
+        report = run_evaluation(
+            store=store,
+            checkpoint_path=checkpoint_path,
+            tokenizer_path=ver.get("tokenizer_path") or None,
+            user_id=user_id,
+            artifacts_dir=artifacts_dir,
+        )
+
+    if not report or not report.get("passed_gate"):
+        raise ValueError(
+            "Promotion blocked: candidate model has not passed the independent evaluation gate."
+        )
+
+    promoted = store.promote_model_version(checkpoint_path)
+    store.log_audit(
+        user_id,
+        "model:promote",
+        checkpoint_path,
+        "ok",
+        {"eval_score": report["overall_score"], "report_id": report["id"]},
+    )
+    return {"promoted": promoted, "evaluation": report}
+
+
+def run_scheduled_maintenance_cycle(
+    *,
+    user_id: str,
+    store: NovaStore,
+    memory: MemoryManager,
+    artifacts_dir: Path,
+    run_feedback_sft: bool = True,
+    run_eval_on_candidate: bool = True,
+) -> dict[str, Any]:
+    """Execute continuous knowledge refresh, feedback preference tuning (when consented data exists), and eval check."""
+    acq = KnowledgeAcquisitionEngine(store, memory)
+    refresh_res = acq.refresh_due_sources(user_id)
+
+    settings = store.get_system_settings()
+    base_ckpt = settings.get("active_checkpoint") or ""
+    base_tok = settings.get("active_tokenizer") or ""
+
+    sft_res: dict[str, Any] | None = None
+    eval_res: dict[str, Any] | None = None
+
+    if run_feedback_sft and base_ckpt and Path(base_ckpt).exists():
+        prep = prepare_preference_dataset(store)
+        if prep["sft_docs"]:
+            out_dir = artifacts_dir / "runs" / f"scheduled_pref_{len(store.list_model_versions()) + 1}"
+            sft_res = run_preference_tuning(
+                store=store,
+                base_checkpoint=base_ckpt,
+                tokenizer_path=base_tok,
+                output_dir=out_dir,
+                steps=4,
+            )
+            store.upsert_model_version(
+                {
+                    "model_name": f"{sft_res['model_name']}-pref",
+                    "checkpoint_path": sft_res["latest_checkpoint"],
+                    "tokenizer_path": sft_res["tokenizer_path"],
+                    "train_type": "preference_dpo_sft",
+                    "step": sft_res["cumulative_step"],
+                    "train_loss": sft_res["latest_loss"],
+                    "status": "candidate",
+                }
+            )
+            if run_eval_on_candidate:
+                eval_res = run_evaluation(
+                    store=store,
+                    checkpoint_path=sft_res["latest_checkpoint"],
+                    tokenizer_path=sft_res["tokenizer_path"],
+                    user_id=user_id,
+                    artifacts_dir=artifacts_dir,
+                )
+
+    for task in store.list_scheduled_tasks(user_id):
+        if task.get("enabled"):
+            store.mark_scheduled_task_run(task["id"])
+
+    store.log_audit(
+        user_id,
+        "scheduler:cycle",
+        "continuous_learning",
+        "ok",
+        {"refreshed_sources": len(refresh_res["refreshed"]), "sft_ran": bool(sft_res)},
+    )
+    return {
+        "knowledge_refresh": refresh_res,
+        "preference_tuning": sft_res,
+        "candidate_evaluation": eval_res,
+    }

@@ -1,0 +1,6 @@
+{
+  "name": "NOVA AI — Platform Architecture & Phase 1 Workbench",
+  "description": "Independent general-purpose Transformer AI platform architecture, neural specification, hardware estimator, and Phase 1 foundation repository.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,20 @@
+{
+  "model_name": "nova-base-1b",
+  "vocab_size": 65536,
+  "max_seq_len": 4096,
+  "n_layers": 24,
+  "d_model": 1792,
+  "n_heads": 14,
+  "n_kv_heads": 2,
+  "d_ff": 4864,
+  "norm_type": "rmsnorm",
+  "norm_eps": 1e-6,
+  "pos_encoding": "rope",
+  "rope_theta": 50000.0,
+  "activation": "swiglu",
+  "bias": false,
+  "tie_word_embeddings": false,
+  "dropout": 0.0,
+  "init_std": 0.02,
+  "precision": "bf16"
+}

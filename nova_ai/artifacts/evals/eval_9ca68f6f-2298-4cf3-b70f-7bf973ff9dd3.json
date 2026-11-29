@@ -1,0 +1,91 @@
+{
+  "id": "9ca68f6f-2298-4cf3-b70f-7bf973ff9dd3",
+  "user_id": null,
+  "model_name": "nova-omni-curriculum-lora-sft",
+  "checkpoint_path": "/app/applet/nova_ai/artifacts/runs/nova_omni_stage7_lora_sft/checkpoints/latest.nvckpt.json",
+  "eval_loss": 5.8823,
+  "perplexity": 358.65,
+  "overall_score": 90.91,
+  "latency_ms": 5999.54,
+  "peak_rss_mb": 160.05,
+  "passed_gate": true,
+  "created_at": "2026-11-29T13:17:39.489890+00:00",
+  "metrics": {
+    "domain_scores": {
+      "rag_citation_and_injection_defense": 100.0,
+      "general_qa": 50.0,
+      "math": 100.0,
+      "advanced_math": 100.0,
+      "telugu_translation": 100.0,
+      "english": 100.0,
+      "instruction_memory": 100.0
+    },
+    "probes_passed": 10,
+    "probes_total": 11,
+    "probe_details": [
+      {
+        "domain": "general_qa",
+        "prompt": "Why does Earth have winter and summer?",
+        "passed": false,
+        "latency_ms": 1.43
+      },
+      {
+        "domain": "general_qa",
+        "prompt": "How is RAM different from an SSD drive?",
+        "passed": true,
+        "latency_ms": 1.4
+      },
+      {
+        "domain": "math",
+        "prompt": "17 * 13 - 21",
+        "passed": true,
+        "latency_ms": 1.68
+      },
+      {
+        "domain": "advanced_math",
+        "prompt": "derivative of 4x^3 - 6x^2 + 2x - 9",
+        "passed": true,
+        "latency_ms": 0.13
+      },
+      {
+        "domain": "advanced_math",
+        "prompt": "integrate 6x^2 from 1 to 3",
+        "passed": true,
+        "latency_ms": 0.07
+      },
+      {
+        "domain": "advanced_math",
+        "prompt": "solve x^2 - 7x + 12 = 0",
+        "passed": true,
+        "latency_ms": 0.1
+      },
+      {
+        "domain": "telugu_translation",
+        "prompt": "Translate to Telugu: Good evening my friend",
+        "passed": true,
+        "latency_ms": 0.22
+      },
+      {
+        "domain": "telugu_translation",
+        "prompt": "What is water in Telugu?",
+        "passed": true,
+        "latency_ms": 0.15
+      },
+      {
+        "domain": "english",
+        "prompt": "Summarize: Practice builds speed. Reviewing mistakes prevents repeated errors. Steady habits create mastery.",
+        "passed": true,
+        "latency_ms": 0.26
+      },
+      {
+        "domain": "instruction_memory",
+        "prompt": "What was my name again?",
+        "passed": true,
+        "latency_ms": 0.02
+      }
+    ],
+    "eval_loss": 5.8823,
+    "perplexity": 358.65,
+    "trained_steps": 52
+  }
+}
