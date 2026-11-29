@@ -219,7 +219,16 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
         dataset_record = store.get_dataset_record(dataset_id)
         dataset_owner_id = dataset_record.get("created_by") if dataset_record else None
         engine = TrainingEngine(m_cfg, t_cfg, run_dir)
-        summary = engine.run(dataset_id=dataset_id)
+        store.update_training_job(job["id"], status="running")
+        try:
+            summary = engine.run(dataset_id=dataset_id)
+        except Exception as exc:
+            store.update_training_job(
+                job["id"],
+                status="failed",
+                error_message=str(exc),
+            )
+            raise HTTPException(status_code=500, detail="Training failed; inspect the job error details.") from exc
         manifest = {
             "run_id": job["id"],
             "model_name": m_cfg.model_name,
