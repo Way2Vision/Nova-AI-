@@ -1001,11 +1001,14 @@ def _resolve_published_checkpoint(artifacts: Path, store: NovaStore) -> tuple[st
         (item for item in versions if item.get("status") == "production"),
         None,
     )
-    if production_version:
-        registered_path = str(production_version.get("checkpoint_path") or "")
-        if production_path and production_path != registered_path:
-            raise ValueError("Published model registry and production pointer disagree; contact an administrator.")
-        production_path = registered_path
+    if not production_version:
+        if production_path:
+            raise ValueError("Production pointer exists without a registered published model; contact an administrator.")
+        return "", ""
+    registered_path = str(production_version.get("checkpoint_path") or "")
+    if production_path and production_path != registered_path:
+        raise ValueError("Published model registry and production pointer disagree; contact an administrator.")
+    production_path = registered_path
 
     if not production_path:
         return "", ""
