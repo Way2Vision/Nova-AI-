@@ -639,11 +639,14 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"tasks": store.list_scheduled_tasks(payload["user_id"])}
 
     if action == "create_scheduled_task":
+        scheduled_tool = str(payload.get("tool_name", "continuous_learning_cycle"))
+        if scheduled_tool == "continuous_learning_cycle":
+            require_admin()
         task = store.create_scheduled_task(
             user_id=payload["user_id"],
             name=payload.get("name", "Daily Knowledge & Eval Cycle"),
             interval_label=payload.get("interval", "daily"),
-            tool_name=payload.get("tool_name", "continuous_learning_cycle"),
+            tool_name=scheduled_tool,
             tool_args=dict(payload.get("tool_args", {})),
         )
         return {"task": task}
