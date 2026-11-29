@@ -301,6 +301,17 @@ class TestSecurityHardening(unittest.TestCase):
                 )
             with self.assertRaisesRegex(ValueError, "dataset owner"):
                 handle_rpc(
+                    "create_training_job",
+                    {
+                        "user_id": other["id"],
+                        "dataset_id": "private_notes",
+                        "model_config": {},
+                        "train_config": {},
+                    },
+                    repo_root=str(root),
+                )
+            with self.assertRaisesRegex(ValueError, "dataset owner"):
+                handle_rpc(
                     "delete_dataset",
                     {"user_id": other["id"], "dataset_id": "private_notes"},
                     repo_root=str(root),
