@@ -58,10 +58,31 @@ def apply_rope(
     return rotated.to(x.dtype)
 
 
+class LoRAAdapter(nn.Module):
+    """Low-rank residual adapter for a frozen linear projection."""
+
+    def __init__(self, in_features: int, out_features: int, rank: int, alpha: float) -> None:
+        super().__init__()
+        if rank < 1:
+            raise ValueError("LoRA rank must be at least 1.")
+        self.A = nn.Parameter(torch.empty(rank, in_features))
+        self.B = nn.Parameter(torch.zeros(out_features, rank))
+        nn.init.kaiming_uniform_(self.A, a=math.sqrt(5))
+        self.scaling = float(alpha) / float(rank)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return F.linear(F.linear(x, self.A), self.B) * self.scaling
+
+
 class CausalSelfAttention(nn.Module):
     """Grouped-Query Causal Self-Attention with optional KV cache."""
 
-    def __init__(self, config: ModelConfig) -> None:
+    def __init__(
+        self,
+        config: ModelConfig,
+        lora_rank: int = 0,
+        lora_alpha: float | None = None,
+    ) -> None:
         super().__init__()
         self.n_heads = config.n_heads
         self.n_kv_heads = config.n_kv_heads
@@ -72,6 +93,10 @@ class CausalSelfAttention(nn.Module):
         self.wk = nn.Linear(config.d_model, config.n_kv_heads * self.head_dim, bias=config.bias)
         self.wv = nn.Linear(config.d_model, config.n_kv_heads * self.head_dim, bias=config.bias)
         self.wo = nn.Linear(config.n_heads * self.head_dim, config.d_model, bias=config.bias)
+        alpha = float(lora_alpha if lora_alpha is not None else max(1, lora_rank))
+        self.lora_q = LoRAAdapter(config.d_model, config.n_heads * self.head_dim, lora_rank, alpha) if lora_rank else None
+        self.lora_v = LoRAAdapter(config.d_model, config.n_kv_heads * self.head_dim, lora_rank, alpha) if lora_rank else None
+        self.lora_o = LoRAAdapter(config.n_heads * self.head_dim, config.d_model, lora_rank, alpha) if lora_rank else None
         self.attn_dropout = nn.Dropout(config.dropout)
         self.resid_dropout = nn.Dropout(config.dropout)
 
@@ -85,9 +110,14 @@ class CausalSelfAttention(nn.Module):
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
         b, t, _ = x.shape
 
-        q = self.wq(x).view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
+        q_proj = self.wq(x)
+        v_proj = self.wv(x)
+        if self.lora_q is not None and self.lora_v is not None:
+            q_proj = q_proj + self.lora_q(x)
+            v_proj = v_proj + self.lora_v(x)
+        q = q_proj.view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
         k = self.wk(x).view(b, t, self.n_kv_heads, self.head_dim).transpose(1, 2)
-        v = self.wv(x).view(b, t, self.n_kv_heads, self.head_dim).transpose(1, 2)
+        v = v_proj.view(b, t, self.n_kv_heads, self.head_dim).transpose(1, 2)
 
         q = apply_rope(q, cos, sin, offset=offset)
         k = apply_rope(k, cos, sin, offset=offset)
@@ -117,7 +147,10 @@ class CausalSelfAttention(nn.Module):
         probs = self.attn_dropout(probs)
         out = torch.matmul(probs, v_rep)
         out = out.transpose(1, 2).contiguous().view(b, t, self.n_heads * self.head_dim)
-        return self.resid_dropout(self.wo(out)), new_cache
+        projected = self.wo(out)
+        if self.lora_o is not None:
+            projected = projected + self.lora_o(out)
+        return self.resid_dropout(projected), new_cache
 
 
 class SwiGLU(nn.Module):
@@ -137,10 +170,15 @@ class SwiGLU(nn.Module):
 class TransformerBlock(nn.Module):
     """Pre-Norm Decoder Transformer Block."""
 
-    def __init__(self, config: ModelConfig) -> None:
+    def __init__(
+        self,
+        config: ModelConfig,
+        lora_rank: int = 0,
+        lora_alpha: float | None = None,
+    ) -> None:
         super().__init__()
         self.attn_norm = RMSNorm(config.d_model, eps=config.norm_eps)
-        self.attn = CausalSelfAttention(config)
+        self.attn = CausalSelfAttention(config, lora_rank=lora_rank, lora_alpha=lora_alpha)
         self.ffn_norm = RMSNorm(config.d_model, eps=config.norm_eps)
         self.ffn = SwiGLU(config)
 
@@ -163,13 +201,22 @@ class TransformerBlock(nn.Module):
 class NovaTransformer(nn.Module):
     """Full Autoregressive Decoder-Only Language Model in PyTorch."""
 
-    def __init__(self, config: ModelConfig) -> None:
+    def __init__(
+        self,
+        config: ModelConfig,
+        lora_rank: int = 0,
+        lora_alpha: float | None = None,
+    ) -> None:
         super().__init__()
+        if lora_rank < 0:
+            raise ValueError("LoRA rank cannot be negative.")
         self.config = config
+        self.lora_rank = int(lora_rank)
+        self.lora_alpha = float(lora_alpha if lora_alpha is not None else max(1, lora_rank))
         self.tok_emb = nn.Embedding(config.vocab_size, config.d_model)
         self.drop = nn.Dropout(config.dropout)
         self.layers = nn.ModuleList(
-            [TransformerBlock(config) for _ in range(config.n_layers)]
+            [TransformerBlock(config, lora_rank=self.lora_rank, lora_alpha=self.lora_alpha) for _ in range(config.n_layers)]
         )
         self.final_norm = RMSNorm(config.d_model, eps=config.norm_eps)
         self.lm_head = nn.Linear(config.d_model, config.vocab_size, bias=False)
