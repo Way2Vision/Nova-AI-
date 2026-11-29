@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import csv
 import hashlib
+import http.client
 from dataclasses import dataclass
 from html.parser import HTMLParser
 import io
@@ -15,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import ssl
 import statistics
 import struct
 import subprocess
@@ -83,6 +85,88 @@ class _HTMLTextExtractor(HTMLParser):
         self.texts.append(cleaned)
 
 
+def _resolve_public_addresses(host: str, port: int) -> list[tuple[Any, ...]]:
+    """Resolve a hostname and reject the entire answer if any address is non-public."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, ValueError) as exc:
+        raise ToolExecutionError(f"DNS resolution failed or URL port is invalid for {host}: {exc}") from exc
+    if not infos:
+        raise ToolExecutionError(f"DNS returned no addresses for {host}.")
+    for info in infos:
+        ip_str = info[4][0].split("%", 1)[0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError as exc:
+            raise ToolExecutionError(f"DNS returned an invalid IP address for {host}.") from exc
+        if not ip_obj.is_global:
+            raise ToolExecutionError(f"Blocked non-public IP target ({ip_str}).")
+    return infos
+
+
+def _connect_to_public_address(
+    host: str,
+    port: int,
+    timeout: Any,
+    source_address: tuple[str, int] | None = None,
+) -> socket.socket:
+    """Connect to a validated numeric IP, avoiding a second DNS lookup (DNS-rebinding defense)."""
+    infos = _resolve_public_addresses(host, port)
+    last_error: OSError | None = None
+    for family, socktype, proto, _canonname, sockaddr in infos:
+        sock = socket.socket(family, socktype, proto)
+        try:
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            # sockaddr contains the numeric address returned by the validated lookup.
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            last_error = exc
+            sock.close()
+    raise ToolExecutionError(f"Could not connect to validated public host {host}: {last_error}")
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTP connection that pins the socket to the address validated at connect time."""
+
+    def connect(self) -> None:
+        self.sock = _connect_to_public_address(
+            self.host, self.port, self.timeout, self.source_address
+        )
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection with DNS pinning and normal certificate/hostname verification."""
+
+    def connect(self) -> None:
+        raw_sock = _connect_to_public_address(
+            self.host, self.port, self.timeout, self.source_address
+        )
+        try:
+            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
+        except Exception:
+            raw_sock.close()
+            raise
+
+
+class _PinnedHTTPHandler(urllib_request.HTTPHandler):
+    def http_open(self, req: Any) -> Any:
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class _PinnedHTTPSHandler(urllib_request.HTTPSHandler):
+    def https_open(self, req: Any) -> Any:
+        return self.do_open(
+            _PinnedHTTPSConnection,
+            req,
+            context=self._context,
+            check_hostname=self._check_hostname,
+        )
+
+
 def _validate_public_http_url(raw_url: str) -> str:
     parsed = urllib_parse.urlparse(raw_url.strip())
     if parsed.scheme not in {"http", "https"}:
@@ -94,16 +178,9 @@ def _validate_public_http_url(raw_url: str) -> str:
         raise ToolExecutionError("Access to localhost is blocked.")
     try:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except (socket.gaierror, ValueError) as exc:
-        raise ToolExecutionError(f"DNS resolution failed or URL port is invalid for {host}: {exc}") from exc
-    if not infos:
-        raise ToolExecutionError(f"DNS returned no addresses for {host}.")
-    for info in infos:
-        ip_str = info[4][0].split("%", 1)[0]
-        ip_obj = ipaddress.ip_address(ip_str)
-        if not ip_obj.is_global:
-            raise ToolExecutionError(f"Blocked non-public IP target ({ip_str}).")
+    except ValueError as exc:
+        raise ToolExecutionError(f"URL port is invalid for {host}: {exc}") from exc
+    _resolve_public_addresses(host, port)
     return raw_url.strip()
 
 
@@ -143,7 +220,7 @@ def safe_urlopen(
         for domain in allowed_hosts
     ):
         raise ToolExecutionError(f"Initial host '{initial_host}' is not on the permitted host allowlist.")
-    opener = urllib_request.build_opener(_PublicRedirectHandler(allowed_hosts))
+    opener = urllib_request.build_opener(\n        urllib_request.ProxyHandler({}),\n        _PublicRedirectHandler(allowed_hosts),\n        _PinnedHTTPHandler(),\n        _PinnedHTTPSHandler(),\n    )
     return opener.open(request, timeout=timeout)
 
 
