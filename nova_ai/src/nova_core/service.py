@@ -948,6 +948,50 @@ def _resolve_active_checkpoint(artifacts: Path, store: NovaStore) -> tuple[str, 
     return "", ""
 
 
+def _resolve_published_checkpoint(artifacts: Path, store: NovaStore) -> tuple[str, str]:
+    """Resolve only the administrator-published production model for end-user inference."""
+    settings = store.get_system_settings()
+    production_path = str(settings.get("production_checkpoint") or "")
+    versions = store.list_model_versions()
+    production_version = next(
+        (item for item in versions if item.get("status") == "production"),
+        None,
+    )
+    if production_version:
+        registered_path = str(production_version.get("checkpoint_path") or "")
+        if production_path and production_path != registered_path:
+            raise ValueError("Published model registry and production pointer disagree; contact an administrator.")
+        production_path = registered_path
+
+    if not production_path:
+        return "", ""
+
+    runs_root = (artifacts / "runs").resolve()
+    checkpoint = Path(production_path).expanduser().resolve()
+    try:
+        checkpoint.relative_to(runs_root)
+    except ValueError as exc:
+        raise ValueError("Published checkpoint is outside NOVA's managed model registry.") from exc
+    if not checkpoint.is_file():
+        raise ValueError("The published NOVA model checkpoint is missing.")
+
+    version = next(
+        (item for item in versions if str(Path(item.get("checkpoint_path", "")).resolve()) == str(checkpoint)),
+        {},
+    )
+    tokenizer = str(version.get("tokenizer_path") or "")
+    if not tokenizer:
+        tokenizer = str(checkpoint.parent.parent / "tokenizer.json")
+    tokenizer_path = Path(tokenizer).expanduser().resolve()
+    try:
+        tokenizer_path.relative_to(checkpoint.parent.parent.resolve())
+    except ValueError as exc:
+        raise ValueError("Published tokenizer must be inside its model run directory.") from exc
+    if not tokenizer_path.is_file():
+        raise ValueError("The published NOVA model tokenizer is missing.")
+    return str(checkpoint), str(tokenizer_path)
+
+
 def stream_chat_worker(payload: dict[str, Any], repo_root: str | None = None) -> int:
     """Execute genuine NOVA chat inference (with memory retrieval & optional tool assist), emitting NDJSON events."""
     _root, _artifacts, store, memory, tools, _agent = _paths(repo_root)
@@ -1000,10 +1044,15 @@ def stream_chat_worker(payload: dict[str, Any], repo_root: str | None = None) ->
         flush=True,
     )
 
-    default_ckpt, default_tok = _resolve_active_checkpoint(_artifacts, store)
-    conv_ckpt = conv.get("model_checkpoint") or ""
-    ckpt_path = conv_ckpt if (conv_ckpt and Path(conv_ckpt).exists()) else default_ckpt
-    tok_path = default_tok
+    try:
+        ckpt_path, tok_path = _resolve_published_checkpoint(_artifacts, store)
+    except ValueError as exc:
+        print(json.dumps({"type": "error", "error": str(exc)}), flush=True)
+        return 1
+    if not ckpt_path:
+        message = "NOVA AI is not available yet because an administrator has not published a model."
+        print(json.dumps({"type": "error", "error": message}), flush=True)
+        return 1
     if ckpt_path and Path(ckpt_path).exists():
         cand_tok = Path(ckpt_path).parent.parent / "tokenizer.json"
         if cand_tok.exists():
@@ -1060,13 +1109,7 @@ def stream_chat_worker(payload: dict[str, Any], repo_root: str | None = None) ->
             return 0
 
     if not ckpt_path or not Path(ckpt_path).exists():
-        msg = (
-            "No trained NOVA model checkpoint is currently loaded.\n\n"
-            "To generate text from your own from-scratch Transformer model:\n"
-            "1. Open **Training Studio** in the sidebar.\n"
-            "2. Select `nova-pico-local` and dataset `nova_basic_conversations`.\n"
-            "3. Click **Start Training Run** to train and save an actual checkpoint.\n"
-        )
+        msg = "The published NOVA model checkpoint is unavailable. Please contact an administrator."
         print(json.dumps({"type": "delta", "text": msg}), flush=True)
         saved = store.add_message(
             conv_id,
