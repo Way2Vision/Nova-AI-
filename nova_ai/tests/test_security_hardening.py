@@ -13,7 +13,7 @@ from nova_core.db.store import NovaStore
 from nova_core.config.schema import ModelConfig, TrainConfig
 from nova_core.service import handle_rpc
 from nova_core.memory.manager import MemoryManager
-from nova_core.ops.scheduler import run_due_scheduled_tasks
+from nova_core.ops.scheduler import promote_with_gate, run_due_scheduled_tasks
 from nova_core.tools.registry import ToolExecutionError, ToolRegistry, _PublicRedirectHandler, _connect_to_public_address, _validate_public_http_url, user_workspace_path
 
 
@@ -317,6 +317,44 @@ class TestSecurityHardening(unittest.TestCase):
                     repo_root=str(root),
                 )
             self.assertTrue(registry.delete_custom_dataset("private_notes", user_id=owner["id"]))
+
+    def test_private_custom_dataset_candidate_cannot_be_promoted_to_shared_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "nova_ai"
+            artifacts = root / "artifacts"
+            store = NovaStore(artifacts / "nova.db")
+            owner = store.create_user("private-model-owner@nova.local", "Owner", "secret123")
+            admin = store.create_user("model-admin@nova.local", "Admin", "secret123")
+            DatasetRegistry(root, store).ingest_texts(
+                dataset_id="private_model_data",
+                name="Private Model Data",
+                raw_texts=["Private material owned by one account for model training."],
+                source="User upload",
+                license_name="User-Owned",
+                user_id=owner["id"],
+            )
+            run_dir = artifacts / "runs" / "private_candidate"
+            ckpt = run_dir / "checkpoints" / "latest.nvckpt.json"
+            tok = run_dir / "tokenizer.json"
+            ckpt.parent.mkdir(parents=True)
+            ckpt.write_text("{}", encoding="utf-8")
+            tok.write_text("{}", encoding="utf-8")
+            (run_dir / "run_manifest.json").write_text(
+                __import__("json").dumps({
+                    "dataset_id": "private_model_data",
+                    "created_by": owner["id"],
+                    "dataset_owner_id": owner["id"],
+                }),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "another user's private dataset"):
+                promote_with_gate(
+                    store=store,
+                    checkpoint_path=str(ckpt),
+                    user_id=admin["id"],
+                    artifacts_dir=artifacts,
+                    force_eval=False,
+                )
 
     def test_sft_run_name_cannot_escape_managed_runs_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
