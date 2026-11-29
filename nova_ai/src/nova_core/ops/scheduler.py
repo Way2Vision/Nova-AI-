@@ -12,7 +12,7 @@ from nova_core.eval.evaluator import run_evaluation
 from nova_core.knowledge.acquisition import KnowledgeAcquisitionEngine
 from nova_core.memory.manager import MemoryManager
 from nova_core.train.finetune import prepare_preference_dataset, run_preference_tuning
-from nova_core.tools.registry import ToolRegistry
+from nova_core.tools.registry import ToolRegistry, user_workspace_path
 
 
 def sync_model_versions_from_disk(artifacts_dir: Path, store: NovaStore) -> list[dict[str, Any]]:
@@ -185,7 +185,6 @@ def run_due_scheduled_tasks(
         "daily": timedelta(days=1),
         "weekly": timedelta(days=7),
     }
-    tools = ToolRegistry(artifacts_dir / "workspace", store, memory)
     executed: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
 
@@ -193,6 +192,9 @@ def run_due_scheduled_tasks(
         user_id = str(user["id"])
         for task in store.list_scheduled_tasks(user_id):
             if not task.get("enabled"):
+                continue
+            if task["tool_name"] == "continuous_learning_cycle" and user.get("role") != "admin":
+                skipped.append({"task_id": task["id"], "reason": "admin_role_required"})
                 continue
             interval = intervals.get(str(task.get("interval_label", "")).strip().lower())
             if interval is None:
@@ -224,7 +226,12 @@ def run_due_scheduled_tasks(
                     )
                     status = "ok"
                 else:
-                    result = tools.execute(
+                    user_tools = ToolRegistry(
+                        user_workspace_path(artifacts_dir / "workspace", user_id),
+                        store,
+                        memory,
+                    )
+                    result = user_tools.execute(
                         task["tool_name"],
                         user_id,
                         task.get("tool_args") or {},
