@@ -48,6 +48,8 @@
 - Revalidate account existence and current role on each authenticated Express request.
 - Use atomic SQLite scheduled-task claims to prevent duplicate runs across multiple web-service replicas.
 - Enforce hardware-feasibility and available-RAM checks server-side before creating training jobs; cap production training steps and active job concurrency.
+- Enforce uploader ownership for custom dataset catalog visibility, preview, overwrite, deletion, pretraining, and SFT; persist dataset provenance in run manifests and block private-corpus candidates from shared promotion.
+- Confine SFT base checkpoints/tokenizers/output paths to managed model runs; direct checkpoint activation is disabled in production in favor of evaluation-gated promotion.
 - Render defaults to one active training job and a 5,000-step limit; adjust only after provisioning suitable training compute.
 - CI now builds the production Docker image and smoke-tests its HTTP health endpoint.
 - Removed the unused Gemini SDK dependency and stale Gemini API-key configuration.
