@@ -38,6 +38,34 @@ ALLOWED_OPEN_LICENSES = (
     "user-owned",
 )
 
+_LICENSE_ALIASES = {
+    "apache license 2.0": "apache-2.0",
+    "apache 2.0": "apache-2.0",
+    "mit license": "mit",
+    "bsd 3-clause": "bsd-3-clause",
+    "bsd 2-clause": "bsd-2-clause",
+    "creative commons attribution 4.0": "cc-by-4.0",
+    "cc by 4.0": "cc-by-4.0",
+    "creative commons attribution sharealike 4.0": "cc-by-sa-4.0",
+    "cc by-sa 4.0": "cc-by-sa-4.0",
+    "cc0": "cc0-1.0",
+    "public domain": "public-domain",
+    "user owned": "user-owned",
+}
+
+
+def normalize_training_license(value: str) -> str:
+    """Accept only exact known license identifiers or explicit common aliases."""
+    normalized = re.sub(r"\\s+", " ", str(value).strip().lower().replace("_", "-"))
+    canonical = _LICENSE_ALIASES.get(normalized, normalized)
+    if canonical not in ALLOWED_OPEN_LICENSES:
+        raise ValueError(
+            f"License '{value}' is not an accepted training license identifier. "
+            f"Choose one of: {', '.join(ALLOWED_OPEN_LICENSES)}. "
+            "The uploader remains responsible for confirming the source's actual terms."
+        )
+    return canonical
+
 _PII_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bsk-[A-Za-z0-9\-_]{16,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"), "[REDACTED_API_KEY]"),
@@ -180,11 +208,7 @@ class DatasetRegistry:
         if safe_id in STARTER_DATASETS:
             raise ValueError(f"Cannot overwrite built-in dataset '{safe_id}'. Use a new dataset ID.")
 
-        lic_low = license_name.strip().lower().replace(" ", "-")
-        if not any(ok in lic_low for ok in ALLOWED_OPEN_LICENSES):
-            raise ValueError(
-                f"License '{license_name}' is not in NOVA's permitted training license set ({', '.join(ALLOWED_OPEN_LICENSES)})."
-            )
+        canonical_license = normalize_training_license(license_name)
 
         cleaned, deduped, pii_count = self._clean_and_prepare_records(raw_texts)
         if not cleaned:
@@ -204,7 +228,7 @@ class DatasetRegistry:
                 "name": name.strip() or safe_id,
                 "source": source.strip() or "User Uploaded Corpus",
                 "download_url": download_url.strip(),
-                "license": license_name.strip(),
+                "license": canonical_license,
                 "collection_date": _utc_date(),
                 "language": detect_language_tag(cleaned),
                 "size_bytes": target.stat().st_size,
@@ -220,7 +244,7 @@ class DatasetRegistry:
             }
         )
         if user_id:
-            self.store.log_audit(user_id, "dataset:ingest", safe_id, "ok", {"records": len(cleaned), "license": license_name})
+            self.store.log_audit(user_id, "dataset:ingest", safe_id, "ok", {"records": len(cleaned), "license": canonical_license})
         return rec
 
     def ingest_from_permitted_url(
@@ -234,6 +258,7 @@ class DatasetRegistry:
         max_records: int = 200,
     ) -> dict[str, Any]:
         """Download JSON/JSONL/TXT dataset rows from allowlisted open dataset hosts."""
+        max_records = min(max(1, int(max_records)), 5000)
         parsed = urllib_parse.urlparse(url.strip())
         if parsed.scheme != "https":
             raise ValueError("Only https:// URLs from allowlisted open-data repositories are permitted.")
