@@ -715,9 +715,12 @@ async function createServer() {
   });
 
   // --- Dataset Ingestion, Provenance, Preview & Deletion ---
-  app.get('/api/datasets', requireAuth, async (_req, res) => {
+  app.get('/api/datasets', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('list_dataset_catalog'));
+      res.json(await callNovaRpc('list_dataset_catalog', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      }));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load datasets' });
     }
@@ -725,7 +728,12 @@ async function createServer() {
 
   app.get('/api/datasets/:id/preview', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('preview_dataset', { dataset_id: req.params.id, limit: 15 }));
+      res.json(await callNovaRpc('preview_dataset', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+        dataset_id: req.params.id,
+        limit: 15,
+      }));
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'Dataset not found' });
     }
@@ -771,6 +779,7 @@ async function createServer() {
       res.json(
         await callNovaRpc('delete_dataset', {
           user_id: req.authUser!.id,
+          role: req.authUser!.role,
           dataset_id: req.params.id,
         }),
       );
