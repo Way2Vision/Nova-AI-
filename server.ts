@@ -936,6 +936,7 @@ async function createServer() {
           interval: req.body?.interval ?? 'daily',
           tool_name: req.body?.tool_name ?? 'continuous_learning_cycle',
           tool_args: req.body?.tool_args ?? {},
+          role: req.authUser!.role,
         }),
       );
     } catch (err) {
