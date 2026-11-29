@@ -370,6 +370,20 @@ class TestSecurityHardening(unittest.TestCase):
                     },
                     repo_root=str(root),
                 )
+            managed = root / "artifacts" / "runs" / "candidate" / "checkpoints" / "latest.pt"
+            managed.parent.mkdir(parents=True)
+            managed.write_bytes(b"test")
+            with patch.dict("os.environ", {"NODE_ENV": "production"}, clear=False):
+                with self.assertRaisesRegex(ValueError, "evaluation"):
+                    handle_rpc(
+                        "select_checkpoint",
+                        {
+                            "user_id": "admin-user",
+                            "role": "admin",
+                            "checkpoint_path": str(managed),
+                        },
+                        repo_root=str(root),
+                    )
 
 
 if __name__ == "__main__":
