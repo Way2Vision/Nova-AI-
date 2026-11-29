@@ -18,7 +18,7 @@
    - Real cosine LR warmup/decay, gradient accumulation, validation loss evaluation, checkpoint save/load, pause/resume/stop worker control, and PyTorch/Pure-Python auto-dispatch.
    - 7-Stage progressive curriculum: `nova_basic_conversations` → `nova_general_knowledge` → `nova_math_reasoning` → `nova_advanced_math` → `nova_english_language` → `nova_english_telugu` → `nova_chatgpt_omni_curriculum`.
 4. **Storage & Security (`nova_core/db/store.py`, `db/schema.sql`, `server.ts`)**:
-   - Parameterized SQLite WAL persistence, `scrypt` password hashing, HMAC-SHA256 Bearer auth, SSRF-blocked web fetching, sandboxed `python3 -I` / `node` execution.
+   - Parameterized SQLite WAL persistence, `scrypt` password hashing, HMAC-SHA256 Bearer auth, SSRF-blocked web fetching, temporary local Python/Node subprocess execution (not an OS sandbox; disabled in production by default).
 5. **Inference & Internal Reasoning (`nova_core/inference/provider.py`, `assistant.py`, `math_solver.py`, `translator.py`)**:
    - Streaming generation, pure-Python symbolic math solver (arithmetic, algebra, quadratics, 2x2 systems, calculus derivatives/integrals, matrices, combinatorics, stats, geometry), English↔Telugu translator, and hybrid curriculum + cited KB RAG synthesis.
 
@@ -53,9 +53,18 @@
   - `general_qa`: `50.0%` (`1/2` held-out probes)
 
 ### 4. Automated Verification
-- **Python Test Suite:** `PYTHONPATH=nova_ai/src:nova_ai python3 -m unittest discover -s nova_ai/tests -t nova_ai -v` → **29 tests passed in 15.206s (`OK`)**.
+- **Python Test Suite:** historical local run: 29 tests passed. The current branch adds additional security and live-retrieval regression tests; use the latest GitHub Actions result for the current test count.
 
 ---
+
+## Production Scope Notes (2026-11-29)
+
+- The active persistence backend is SQLite/WAL. PostgreSQL/pgvector files are not connected to the runtime store.
+- Memory retrieval currently uses lexical term-frequency cosine features, not a learned embedding model.
+- The multi-step agent planner is deterministic/rule-based; it is not yet a model-driven autonomous reasoning planner.
+- The scheduler now runs from the Express service, refreshes user-added knowledge sources when due, and executes configured hourly/daily/weekly tasks. Knowledge refresh is RAG/index refresh, not automatic weight training on arbitrary web pages.
+- The Render Blueprint deploys a CPU-serving Node/Python container with a persistent artifacts disk. Large-scale training requires a separate GPU host.
+- Procedural image/audio outputs are not trained diffusion, speech, or vision model capabilities. A dedicated OS-level code sandbox is still required before enabling arbitrary code execution in production.
 
 ## Milestone Progress Tracker
 - [x] **Milestone 1:** Complete codebase inspection & baseline `MODEL_TRAINING_STATUS.md`
@@ -64,5 +73,5 @@
 - [x] **Milestone 4:** Instruction fine-tuning (`train/finetune.py`: LoRA & full SFT) & consented-only preference feedback tuning (`feedback_entries`)
 - [x] **Milestone 5:** Real-time trusted knowledge acquisition, SSRF/prompt-injection defense, publication/freshness tracking & cited RAG (`knowledge/acquisition.py`, `memory/manager.py`, `inference/assistant.py`)
 - [x] **Milestone 6:** Held-out evaluation suite, comparison, gated production promotion, rollback & continuous maintenance scheduler (`eval/evaluator.py`, `ops/scheduler.py`)
-- [x] **Milestone 7 & 8:** Express API routes (`/server.ts`) & Dashboard UI (`TrainingStudio.tsx`, `MemoryKnowledgePanel.tsx`, `ChatWorkspace.tsx`)
-- [x] **Milestone 9:** Real curriculum + LoRA SFT + dual-model evaluation + gated promotion, 29/29 unit/integration tests, TypeScript build/lint & live endpoint verification
+- [x] **Milestone 7 & 8:** Express API routes (`/server.ts`, honors hosting `PORT`) & Dashboard UI (`TrainingStudio.tsx`, `MemoryKnowledgePanel.tsx`, `ChatWorkspace.tsx`)
+- [x] **Milestone 9:** Real curriculum + PyTorch LoRA SFT/DPO + evaluation and gated promotion; current CI verifies TypeScript type-check, frontend build, and Python tests
