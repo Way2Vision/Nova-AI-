@@ -99,7 +99,7 @@ export default function App() {
     if (res.ok) {
       const data = await res.json();
       setCheckpoints(data.checkpoints || []);
-      setActiveCheckpoint(data.settings?.active_checkpoint || '');
+      setActiveCheckpoint(data.settings?.production_checkpoint || '');
     }
   }, [token]);
 
@@ -263,8 +263,8 @@ export default function App() {
           <div className="flex items-center gap-3 text-xs">
             <span className="hidden sm:inline font-mono text-slate-500 dark:text-slate-400">
               {activeCheckpoint
-                ? `Model loaded (${activeCheckpoint.split('/').slice(-2).join('/')})`
-                : 'No checkpoint loaded'}
+                ? `Published model (${activeCheckpoint.split('/').slice(-2).join('/')})`
+                : 'No published model'}
             </span>
             <button
               type="button"
@@ -283,9 +283,8 @@ export default function App() {
               token={token}
               activeCheckpoint={activeCheckpoint}
               checkpoints={checkpoints}
-              onGoToTraining={() => {
-                if (user.role === 'admin') setPage('training');
-              }}
+              canTrain={user.role === 'admin'}
+              onGoToTraining={() => setPage('training')}
               onRunCodeSnippet={(lang, code) => {
                 setCodeSnippet({ lang, code });
                 setPage('coding');
