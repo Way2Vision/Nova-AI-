@@ -159,7 +159,7 @@ def assess_training_feasibility(
             "mixed_precision": "bf16",
         }
 
-    if not info["cuda_available"] and not info.get("mps_available", False):
+    if not info["cuda_available"]:  # MPS also uses unified system memory
         available_ram = float(info.get("ram_avail_gb", 0.0))
         safe_ram_budget = max(0.5, available_ram * 0.70)
         if est.total_training_vram_gib > safe_ram_budget:
