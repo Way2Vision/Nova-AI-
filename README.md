@@ -55,6 +55,18 @@ Requirements: Node.js 22+, Python 3.11+, and a supported PyTorch build for GPU t
 
    The Express API defaults to port 3000 and honors the hosting platform's `PORT` environment variable.
 
+## Deploy to Render
+
+The repository includes a Render Blueprint (`render.yaml`) and a combined Node/Python `Dockerfile`.
+
+1. Connect this GitHub repository to Render and create the Blueprint.
+2. Set `NOVA_BOOTSTRAP_ADMIN_EMAIL` to the email address that should own the first production administrator account.
+3. Render generates `NOVA_SESSION_SECRET`; keep it private and do not rotate it without planning to invalidate active sessions.
+4. The Blueprint mounts a persistent disk at `nova_ai/artifacts` for SQLite, user workspaces, and model checkpoints.
+5. The web service installs CPU-only PyTorch. Use a separate GPU-capable training machine for meaningful pretraining or larger fine-tuning runs; do not expect the Render web instance to train large models.
+
+The Docker image runs the Express/React application and its Python service in one container. The Render instance is a serving/control-plane deployment, not a GPU training cluster.
+
 ## Train NOVA
 
 1. Sign in. In local development, the first registered account becomes the initial administrator. In production, set `NOVA_BOOTSTRAP_ADMIN_EMAIL`; only that email can claim the initial administrator role, even if another visitor registers first.
