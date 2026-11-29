@@ -1,0 +1,104 @@
+"""Regression tests for dataset provenance, SSRF redirects, and RPC authorization."""
+from pathlib import Path
+import tempfile
+import unittest
+from urllib.request import Request
+
+from nova_core.data.registry import normalize_training_license
+from nova_core.db.store import NovaStore
+from nova_core.service import handle_rpc
+from nova_core.tools.registry import ToolExecutionError, _PublicRedirectHandler, _validate_public_http_url
+
+
+class TestSecurityHardening(unittest.TestCase):
+    def test_license_is_an_exact_identifier_not_a_substring(self):
+        self.assertEqual(normalize_training_license("Apache-2.0"), "apache-2.0")
+        self.assertEqual(normalize_training_license("MIT License"), "mit")
+        self.assertEqual(normalize_training_license("User-Owned"), "user-owned")
+        with self.assertRaises(ValueError):
+            normalize_training_license("not Apache-2.0")
+        with self.assertRaises(ValueError):
+            normalize_training_license("unknown-license")
+
+    def test_public_url_validator_rejects_credentials_and_private_targets(self):
+        with self.assertRaises(ToolExecutionError):
+            _validate_public_http_url("https://user:password@example.com/data")
+        with self.assertRaises(ToolExecutionError):
+            _validate_public_http_url("http://127.0.0.1/private")
+        with self.assertRaises(ToolExecutionError):
+            _validate_public_http_url("http://169.254.169.254/latest/meta-data")
+
+    def test_redirect_handler_blocks_redirect_to_private_network(self):
+        handler = _PublicRedirectHandler()
+        request = Request("https://public.example/resource")
+        with self.assertRaises(ToolExecutionError):
+            handler.redirect_request(
+                request,
+                None,
+                302,
+                "Found",
+                {},
+                "http://127.0.0.1:8080/admin",
+            )
+
+    def test_dataset_redirect_must_remain_on_allowed_domains(self):
+        handler = _PublicRedirectHandler(("huggingface.co",))
+        request = Request("https://huggingface.co/dataset")
+        with self.assertRaises(ToolExecutionError):
+            handler.redirect_request(
+                request,
+                None,
+                302,
+                "Found",
+                {},
+                "https://attacker.example/payload",
+            )
+
+    def test_agent_cannot_bypass_separate_destructive_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = NovaStore(root / "artifacts" / "nova.db")
+            user = store.create_user("user@nova.local", "User", "secret123")
+            workspace = root / "artifacts" / "workspace"
+            workspace.mkdir(parents=True)
+            (workspace / "remove-me.txt").write_text("keep me until approved", encoding="utf-8")
+
+            result = handle_rpc(
+                "run_agent_task",
+                {
+                    "user_id": user["id"],
+                    "goal": "Delete file remove-me.txt",
+                    "auto_approve": True,
+                },
+                repo_root=str(root),
+            )
+            self.assertEqual(result["task"]["status"], "waiting_approval")
+            self.assertTrue((workspace / "remove-me.txt").exists())
+
+    def test_checkpoint_activation_is_admin_only_and_path_confined(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "Admin role required"):
+                handle_rpc(
+                    "select_checkpoint",
+                    {
+                        "user_id": "regular-user",
+                        "role": "user",
+                        "checkpoint_path": str(root / "outside.pt"),
+                    },
+                    repo_root=str(root),
+                )
+            with self.assertRaisesRegex(ValueError, "inside NOVA"):
+                handle_rpc(
+                    "select_checkpoint",
+                    {
+                        "user_id": "admin-user",
+                        "role": "admin",
+                        "checkpoint_path": str(root / "outside.pt"),
+                    },
+                    repo_root=str(root),
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
