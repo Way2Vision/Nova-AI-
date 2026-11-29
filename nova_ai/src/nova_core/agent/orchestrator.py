@@ -214,7 +214,7 @@ class AgentOrchestrator:
 
         return steps
 
-    def run_task(self, user_id: str, goal: str, auto_approve: bool = False) -> dict[str, Any]:
+    def run_task(self, user_id: str, goal: str) -> dict[str, Any]:
         """Create and run a multi-step agent task from scratch."""
         task_id = str(uuid.uuid4())
         self.store.save_agent_task(
@@ -236,7 +236,7 @@ class AgentOrchestrator:
             plan=plan,
             executed_steps=[],
             start_idx=0,
-            approved_destructive=auto_approve,
+            approved_destructive=False,
         )
 
     def resume_after_approval(
