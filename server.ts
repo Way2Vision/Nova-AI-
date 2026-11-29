@@ -1000,9 +1000,12 @@ async function createServer() {
   });
 
   // --- Settings & Admin ---
-  app.get('/api/settings', requireAuth, async (_req, res) => {
+  app.get('/api/settings', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('get_settings'));
+      res.json(await callNovaRpc('get_settings', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      }));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Settings failed' });
     }
