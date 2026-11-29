@@ -572,8 +572,10 @@ async function createServer() {
 
   app.get('/api/workspace/artifact', requireAuth, async (req: AuthedRequest, res) => {
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
-    const resolved = path.resolve(NOVA_USER_WORKSPACE, rel);
-    if (!resolved.startsWith(NOVA_USER_WORKSPACE + path.sep)) {
+    const accountKey = crypto.createHash('sha256').update(req.authUser!.id).digest('hex');
+    const userWorkspace = path.resolve(NOVA_USER_WORKSPACE, 'users', accountKey);
+    const resolved = path.resolve(userWorkspace, rel);
+    if (!resolved.startsWith(userWorkspace + path.sep)) {
       res.status(403).json({ error: 'Forbidden path' });
       return;
     }
