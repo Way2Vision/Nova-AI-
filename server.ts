@@ -133,10 +133,15 @@ function runPython(
   });
 }
 
-async function callNovaRpc(action: string, payload: Record<string, unknown> = {}) {
+async function callNovaRpc(
+  action: string,
+  payload: Record<string, unknown> = {},
+  timeoutMs = 25_000,
+) {
   const res = await runPython(
     ['-m', 'nova_core.service', 'rpc', '--action', action, '--repo-root', NOVA_ROOT],
     JSON.stringify(payload),
+    timeoutMs,
   );
   let parsed: { ok: boolean; data?: Record<string, unknown>; error?: string } | null = null;
   try {
@@ -211,7 +216,7 @@ function startScheduledTaskRunner() {
     if (schedulerTickRunning) return;
     schedulerTickRunning = true;
     try {
-      const result = await callNovaRpc('run_due_scheduled_tasks');
+      const result = await callNovaRpc('run_due_scheduled_tasks', {}, 30 * 60 * 1000);
       const executed = Array.isArray(result.executed) ? result.executed.length : 0;
       if (executed > 0) console.log(`NOVA scheduler executed ${executed} due task(s).`);
     } catch (err) {
