@@ -414,29 +414,27 @@ class TestMLOpsPipeline(unittest.TestCase):
                 user_id=user["id"],
                 artifacts_dir=artifacts,
             )
-            self.assertGreaterEqual(rep_b["overall_score"], 80.0)
-            self.assertTrue(rep_b["passed_gate"])
+            # Assistant tools may score well, but model promotion must use neural generations.
+            self.assertIn("model_overall_score", rep_b["metrics"])
+            self.assertIn("assistant_overall_score", rep_b["metrics"])
+            self.assertEqual(rep_b["overall_score"], rep_b["metrics"]["model_overall_score"])
+            self.assertGreaterEqual(rep_b["assistant_overall_score"], 80.0)
+            self.assertFalse(rep_b["passed_gate"])
 
             cmp_res = compare_evaluation_reports(rep_a, rep_b)
             self.assertIn("recommend_promote", cmp_res)
+            self.assertFalse(cmp_res["recommend_promote"])
 
-            # Promote A then B, then rollback to A
-            promote_with_gate(
-                store=store,
-                checkpoint_path=s_a["latest_checkpoint"],
-                user_id=user["id"],
-                artifacts_dir=artifacts,
-                force_eval=False,
-            )
-            promote_with_gate(
-                store=store,
-                checkpoint_path=s_b["latest_checkpoint"],
-                user_id=user["id"],
-                artifacts_dir=artifacts,
-                force_eval=False,
-            )
-            rolled = store.rollback_production_model()
-            self.assertEqual(rolled["checkpoint_path"], s_a["latest_checkpoint"])
+            # A model that fails its direct generation gate must never be promoted.
+            for candidate in (s_a, s_b):
+                with self.assertRaises(ValueError):
+                    promote_with_gate(
+                        store=store,
+                        checkpoint_path=candidate["latest_checkpoint"],
+                        user_id=user["id"],
+                        artifacts_dir=artifacts,
+                        force_eval=False,
+                    )
 
             # Continuous scheduler maintenance cycle runs cleanly
             store.create_scheduled_task(user["id"], "Daily Cycle", "daily", "continuous_learning_cycle", {})
