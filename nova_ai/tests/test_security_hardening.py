@@ -11,7 +11,7 @@ from urllib.request import Request
 from nova_core.data.registry import DatasetRegistry, normalize_training_license
 from nova_core.db.store import NovaStore
 from nova_core.config.schema import ModelConfig, TrainConfig
-from nova_core.service import handle_rpc
+from nova_core.service import _resolve_published_checkpoint, handle_rpc
 from nova_core.memory.manager import MemoryManager
 from nova_core.ops.scheduler import promote_with_gate, run_due_scheduled_tasks
 from nova_core.tools.registry import ToolExecutionError, ToolRegistry, _PublicRedirectHandler, _connect_to_public_address, _validate_public_http_url, user_workspace_path
@@ -234,6 +234,7 @@ class TestSecurityHardening(unittest.TestCase):
                         "create_training_job",
                         {
                             "user_id": user["id"],
+                            "role": "admin",
                             "model_config": model.to_dict(),
                             "train_config": train.to_dict(),
                         },
@@ -304,6 +305,7 @@ class TestSecurityHardening(unittest.TestCase):
                     "create_training_job",
                     {
                         "user_id": other["id"],
+                        "role": "admin",
                         "dataset_id": "private_notes",
                         "model_config": {},
                         "train_config": {},
@@ -384,6 +386,53 @@ class TestSecurityHardening(unittest.TestCase):
                     repo_root=str(root),
                 )
             self.assertFalse((artifacts / "escape").exists())
+
+    def test_only_admins_can_train_list_or_control_shared_model_jobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "nova_ai"
+            store = NovaStore(root / "artifacts" / "nova.db")
+            user = store.create_user("chat-user@nova.local", "Chat User", "secret123")
+            payload = {"user_id": user["id"], "role": "user"}
+            for action, args in (
+                ("create_training_job", {**payload, "model_config": {}, "train_config": {}}),
+                ("list_training_jobs", payload),
+                ("run_sft_finetune", payload),
+                ("control_training_job", {**payload, "job_id": "missing", "signal": "stopped"}),
+            ):
+                with self.subTest(action=action):
+                    with self.assertRaisesRegex(ValueError, "Admin role required"):
+                        handle_rpc(action, args, repo_root=str(root))
+
+    def test_end_user_model_resolution_never_falls_back_to_unpublished_active_checkpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "nova_ai"
+            artifacts = root / "artifacts"
+            store = NovaStore(artifacts / "nova.db")
+            run_dir = artifacts / "runs" / "candidate"
+            checkpoint = run_dir / "checkpoints" / "latest.nvckpt.json"
+            tokenizer = run_dir / "tokenizer.json"
+            checkpoint.parent.mkdir(parents=True)
+            checkpoint.write_text("{}", encoding="utf-8")
+            tokenizer.write_text("{}", encoding="utf-8")
+            store.update_system_settings({
+                "active_checkpoint": str(checkpoint),
+                "active_tokenizer": str(tokenizer),
+            })
+            self.assertEqual(_resolve_published_checkpoint(artifacts, store), ("", ""))
+
+            store.upsert_model_version({
+                "model_name": "NOVA Candidate",
+                "checkpoint_path": str(checkpoint),
+                "tokenizer_path": str(tokenizer),
+                "train_type": "pretrain",
+                "step": 10,
+                "status": "production",
+            })
+            store.update_system_settings({"production_checkpoint": str(checkpoint)})
+            self.assertEqual(
+                _resolve_published_checkpoint(artifacts, store),
+                (str(checkpoint), str(tokenizer)),
+            )
 
     def test_checkpoint_activation_is_admin_only_and_path_confined(self):
         with tempfile.TemporaryDirectory() as tmp:
