@@ -96,6 +96,24 @@ class TestSecurityHardening(unittest.TestCase):
             self.assertTrue((workspace / "remove-me.txt").exists())
 
 
+    def test_user_workspaces_are_separate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = user_workspace_path(root / "workspace", "account-one")
+            second = user_workspace_path(root / "workspace", "account-two")
+            self.assertNotEqual(first, second)
+            first.mkdir(parents=True)
+            (first / "private.txt").write_text("private data", encoding="utf-8")
+            store = NovaStore(root / "nova.db")
+            user = store.create_user("other@nova.local", "Other", "secret123")
+            tools = ToolRegistry(second, store, MemoryManager(store))
+            result = tools.execute(
+                "file_ops",
+                user["id"],
+                {"action": "read", "path": "private.txt"},
+            )
+            self.assertEqual(result["status"], "error")
+
     def test_code_execution_fails_closed_in_production(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
