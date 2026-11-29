@@ -20,8 +20,10 @@ def sync_model_versions_from_disk(artifacts_dir: Path, store: NovaStore) -> list
     """Discover trained checkpoints on disk and register them cleanly in model_versions."""
     runs_dir = artifacts_dir / "runs"
     settings = store.get_system_settings()
-    active_ckpt = settings.get("active_checkpoint", "")
     prod_ckpt = settings.get("production_checkpoint", "")
+    existing_versions = {
+        item["checkpoint_path"]: item for item in store.list_model_versions()
+    }
 
     if runs_dir.exists():
         for ckpt in sorted(runs_dir.rglob("latest*.nvckpt.json")) + sorted(runs_dir.rglob("latest*.pt")):
@@ -46,7 +48,11 @@ def sync_model_versions_from_disk(artifacts_dir: Path, store: NovaStore) -> list
                     train_type = str(m.get("train_type", "curriculum"))
                 except Exception:
                     pass
-            is_prod = str(ckpt) == (prod_ckpt or active_ckpt)
+            is_prod = str(ckpt) == prod_ckpt
+            previous = existing_versions.get(str(ckpt), {})
+            version_status = "production" if is_prod else (
+                "candidate" if previous.get("status") == "production" else None
+            )
             store.upsert_model_version(
                 {
                     "model_name": m_name,
@@ -55,7 +61,7 @@ def sync_model_versions_from_disk(artifacts_dir: Path, store: NovaStore) -> list
                     "train_type": train_type,
                     "step": step,
                     "train_loss": loss,
-                    "status": "production" if is_prod else None,
+                    "status": version_status,
                 }
             )
     return store.list_model_versions()
