@@ -310,6 +310,16 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"job": job}
 
     if action == "create_training_job":
+        dataset_id = str(payload.get("dataset_id", "nova_core_foundations"))
+        if dataset_id not in STARTER_DATASETS:
+            dataset_record = store.get_dataset_record(dataset_id)
+            if not dataset_record or not dataset_record.get("training_eligible"):
+                raise ValueError("Dataset is missing, not approved for training, or unavailable.")
+            dataset_owner = dataset_record.get("created_by")
+            if dataset_owner and dataset_owner != user_id:
+                raise ValueError("Custom datasets can only be used to train by their owner.")
+            if not dataset_owner and role != "admin":
+                raise ValueError("Only an administrator may use system-owned custom datasets.")
         m_cfg = ModelConfig(**payload["model_config"])
         t_cfg = TrainConfig(**payload["train_config"])
         t_cfg.validate_against_model(m_cfg)
@@ -334,7 +344,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
             user_id=payload["user_id"],
             run_name=t_cfg.run_name,
             model_name=m_cfg.model_name,
-            dataset_id=payload.get("dataset_id", "nova_core_foundations"),
+            dataset_id=dataset_id,
             backend=backend,
             config={"model": m_cfg.to_dict(), "train": t_cfg.to_dict()},
             max_steps=t_cfg.max_steps,
