@@ -497,6 +497,12 @@ export function TrainingStudio({
     setStatusMsg(null);
     setRunningSft(true);
     try {
+      const baseCheckpoint = sftBaseCkpt || activeCheckpoint;
+      if (sftUseLora && !baseCheckpoint.toLowerCase().endsWith('.pt')) {
+        throw new Error(
+          'True LoRA adapters require a PyTorch .pt checkpoint. For a pure-Python CPU checkpoint, uncheck LoRA to run full SFT, or train/load a PyTorch checkpoint on a GPU host.',
+        );
+      }
       const ckptObj = checkpoints.find((c) => c.path === sftBaseCkpt);
       const res = await fetch('/api/train/finetune', {
         method: 'POST',
@@ -1360,7 +1366,7 @@ export function TrainingStudio({
                   checked={sftUseLora}
                   onChange={(e) => setSftUseLora(e.target.checked)}
                 />
-                <span>Use LoRA Low-Rank Adapter Projection (preserves pretrained FFN weights)</span>
+                <span>Use true LoRA low-rank attention adapters (requires a PyTorch .pt checkpoint)</span>
               </label>
 
               <button
