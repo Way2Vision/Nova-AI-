@@ -220,7 +220,12 @@ def safe_urlopen(
         for domain in allowed_hosts
     ):
         raise ToolExecutionError(f"Initial host '{initial_host}' is not on the permitted host allowlist.")
-    opener = urllib_request.build_opener(\n        urllib_request.ProxyHandler({}),\n        _PublicRedirectHandler(allowed_hosts),\n        _PinnedHTTPHandler(),\n        _PinnedHTTPSHandler(),\n    )
+    opener = urllib_request.build_opener(
+        urllib_request.ProxyHandler({}),
+        _PublicRedirectHandler(allowed_hosts),
+        _PinnedHTTPHandler(),
+        _PinnedHTTPSHandler(),
+    )
     return opener.open(request, timeout=timeout)
 
 
