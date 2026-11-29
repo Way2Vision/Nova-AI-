@@ -187,9 +187,17 @@ def run_due_scheduled_tasks(
     }
     executed: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
+    knowledge_refreshes: list[dict[str, Any]] = []
+    acquisition = KnowledgeAcquisitionEngine(store, memory)
 
     for user in store.list_users():
         user_id = str(user["id"])
+        try:
+            refresh = acquisition.refresh_due_sources(user_id)
+            if refresh["refreshed"] or refresh["errors"]:
+                knowledge_refreshes.append({"user_id": user_id, **refresh})
+        except Exception as exc:
+            knowledge_refreshes.append({"user_id": user_id, "error": str(exc)})
         for task in store.list_scheduled_tasks(user_id):
             if not task.get("enabled"):
                 continue
@@ -268,4 +276,9 @@ def run_due_scheduled_tasks(
                     "error": str(exc),
                 })
 
-    return {"executed": executed, "skipped": skipped, "checked_at": current.isoformat()}
+    return {
+        "knowledge_refreshes": knowledge_refreshes,
+        "executed": executed,
+        "skipped": skipped,
+        "checked_at": current.isoformat(),
+    }
