@@ -21,6 +21,8 @@ jobs:
         run: npm run lint
       - name: Build frontend
         run: npm run build
+      - name: Validate production Docker image
+        run: docker build --pull --tag nova-ai-ci .
 
   python:
     name: Python unit and integration tests
