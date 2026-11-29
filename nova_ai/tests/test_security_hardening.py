@@ -389,6 +389,22 @@ class TestSecurityHardening(unittest.TestCase):
                 )
             self.assertFalse((artifacts / "escape").exists())
 
+    def test_generic_settings_cannot_change_model_publication_pointers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "nova_ai"
+            store = NovaStore(root / "artifacts" / "nova.db")
+            admin = store.create_user("settings-admin@nova.local", "Admin", "secret123")
+            with self.assertRaisesRegex(ValueError, "model checkpoint pointers"):
+                handle_rpc(
+                    "update_settings",
+                    {
+                        "user_id": admin["id"],
+                        "role": "admin",
+                        "updates": {"production_checkpoint": "/tmp/unapproved-model.pt"},
+                    },
+                    repo_root=str(root),
+                )
+
     def test_only_admins_can_train_list_or_control_shared_model_jobs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "nova_ai"
@@ -490,12 +506,16 @@ class TestSecurityHardening(unittest.TestCase):
             root = Path(tmp) / "nova_ai"
             artifacts = root / "artifacts"
             store = NovaStore(artifacts / "nova.db")
-            run_dir = artifacts / "runs" / "candidate"
+            run_dir = artifacts / "runs" / "published_test_release"
             checkpoint = run_dir / "checkpoints" / "latest.nvckpt.json"
             tokenizer = run_dir / "tokenizer.json"
             checkpoint.parent.mkdir(parents=True)
             checkpoint.write_text("{}", encoding="utf-8")
             tokenizer.write_text("{}", encoding="utf-8")
+            (run_dir / "run_manifest.json").write_text(
+                __import__("json").dumps({"immutable_release": True}),
+                encoding="utf-8",
+            )
             store.update_system_settings({
                 "active_checkpoint": str(checkpoint),
                 "active_tokenizer": str(tokenizer),
