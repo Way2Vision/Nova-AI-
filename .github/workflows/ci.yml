@@ -23,6 +23,24 @@ jobs:
         run: npm run build
       - name: Validate production Docker image
         run: docker build --pull --tag nova-ai-ci .
+      - name: Smoke-test production container
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name nova-ai-ci -p 3000:3000 \
+            -e NOVA_SESSION_SECRET=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+            -e NOVA_BOOTSTRAP_ADMIN_EMAIL=admin@example.test \
+            -e NOVA_SCHEDULER_ENABLED=false \
+            nova-ai-ci
+          trap 'docker logs nova-ai-ci || true; docker rm -f nova-ai-ci >/dev/null 2>&1 || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:3000/api/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "NOVA production container did not become healthy."
+          exit 1
 
   python:
     name: Python unit and integration tests
