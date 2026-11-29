@@ -273,27 +273,6 @@ def synthesize_agent_response(
         if web_ans is not None:
             return web_ans
 
-    # 10. If local checkpoint has substantial training steps (>= 500), allow open-ended neural decoder
-    if trained_steps >= 500:
-        return None
-
-    # 9. Honest, helpful guidance for unseen open-world queries in pure-Python CPU preview
-    mem_hint = (
-        f"\n\nRelevant saved memory: *{retrieved_memories[0]['content']}*"
-        if retrieved_memories
-        else ""
-    )
-    return {
-        "text": (
-            f"I received: **\"{clean}\"**.\n\n"
-            f"I could not find an exact match in NOVA's local trained knowledge base (`{trained_steps}` CPU steps), "
-            "and external commercial LLM APIs are intentionally disabled so NOVA stays 100% independent.\n\n"
-            "**What NOVA can handle right now:**\n"
-            "- **Basic & Advanced Math:** Arithmetic (`5+7`), percentages (`25% of 160`), linear & quadratic equations (`solve 2x^2 + 3x - 2 = 0`), calculus (`derivative of 3x^3 - 5x^2 + 4x`, `integrate 3x^2 from 0 to 2`), matrices (`determinant of [[1,2],[3,4]]`), combinatorics (`10C3`), and statistics (`mean and variance of 2, 4, 6, 8`).\n"
-            "- **English ↔ Telugu & Multilingual Translation:** Try `Translate to Telugu: Good morning, how are you?`, `How do you say water in Telugu?`, or Telugu script to English.\n"
-            "- **General Knowledge, Science, Tech & English:** Ask about photosynthesis, gravity, DNA, CPU vs GPU, SQL vs NoSQL, grammar, or upload your own documents in **Memory & Docs** to teach NOVA any custom topic instantaneously.\n"
-            "- **Custom Model Training:** Upload additional `.jsonl` Q&A files in **Training Studio** (`nova_chatgpt_omni_curriculum`) or scale to GPU PyTorch weights (`nova_100m_base.json`)."
-            f"{mem_hint}"
-        ),
-        "source": "nova_agent_guidance",
-    }
+    # General open-ended questions are answered by the published neural model.
+    # Keep deterministic math/translation and explicit tool/RAG answers above as focused helpers.
+    return None
