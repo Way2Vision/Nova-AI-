@@ -880,7 +880,11 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
     if action == "update_settings":
         if payload.get("role") != "admin":
             raise ValueError("Admin role required to update system settings.")
-        settings = store.update_system_settings(payload.get("updates", {}))
+        updates = dict(payload.get("updates", {}))
+        protected_model_keys = {"active_checkpoint", "active_tokenizer", "production_checkpoint"}
+        if protected_model_keys.intersection(updates):
+            raise ValueError("Model checkpoint pointers can only be changed through the model activation or evaluation-gated publishing workflow.")
+        settings = store.update_system_settings(updates)
         store.log_audit(payload["user_id"], "settings:update", "system", "ok", payload.get("updates", {}))
         return {"settings": settings}
 
@@ -1045,6 +1049,16 @@ def _resolve_published_checkpoint(artifacts: Path, store: NovaStore) -> tuple[st
         raise ValueError("Published checkpoint is outside NOVA's managed model registry.") from exc
     if not checkpoint.is_file():
         raise ValueError("The published NOVA model checkpoint is missing.")
+    release_dir = checkpoint.parent.parent.resolve()
+    if not release_dir.name.startswith("published_"):
+        raise ValueError("The production model must be an immutable published release; republish this candidate.")
+    release_manifest_path = release_dir / "run_manifest.json"
+    try:
+        release_manifest = json.loads(release_manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("Published model release manifest is missing or invalid.") from exc
+    if release_manifest.get("immutable_release") is not True:
+        raise ValueError("The production model release is not marked immutable; republish this candidate.")
 
     version = next(
         (item for item in versions if str(Path(item.get("checkpoint_path", "")).resolve()) == str(checkpoint)),
