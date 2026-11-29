@@ -47,6 +47,8 @@
 - Pinned validated DNS addresses at the actual outbound socket connection to reduce DNS-rebinding SSRF risk; added a regression test.
 - Revalidate account existence and current role on each authenticated Express request.
 - Use atomic SQLite scheduled-task claims to prevent duplicate runs across multiple web-service replicas.
+- Enforce hardware-feasibility and available-RAM checks server-side before creating training jobs; cap production training steps and active job concurrency.
+- Render defaults to one active training job and a 5,000-step limit; adjust only after provisioning suitable training compute.
 - CI now builds the production Docker image and smoke-tests its HTTP health endpoint.
 - Removed the unused Gemini SDK dependency and stale Gemini API-key configuration.
 - Added a root README, Render Blueprint, combined Node/Python CPU-serving Dockerfile, and GitHub Actions checks.
