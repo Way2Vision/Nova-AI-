@@ -131,10 +131,8 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
             None,
         )
         ckpt = str(settings.get("production_checkpoint") or "")
-        if not production_version or not production_version.get("checkpoint_path"):
+        if not ckpt or not production_version or not production_version.get("checkpoint_path"):
             raise HTTPException(status_code=503, detail="No published NOVA model is available.")
-        if not ckpt:
-            ckpt = str(production_version["checkpoint_path"])
         if ckpt != production_version.get("checkpoint_path"):
             raise HTTPException(status_code=503, detail="Published model registry and production pointer disagree.")
         runs_root = (artifacts / "runs").resolve()
