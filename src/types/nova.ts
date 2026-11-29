@@ -186,12 +186,19 @@ export interface EvalReport {
   eval_loss: number | null;
   perplexity: number | null;
   overall_score: number;
+  assistant_overall_score?: number;
   latency_ms: number;
   peak_rss_mb: number;
   metrics: {
     domain_scores?: Record<string, number>;
+    model_overall_score?: number;
+    model_probe_details?: Array<Record<string, unknown>>;
+    assistant_overall_score?: number;
+    assistant_domain_scores?: Record<string, number>;
+    assistant_probe_details?: Array<Record<string, unknown>>;
     probes_passed?: number;
     probes_total?: number;
+    probe_details?: Array<Record<string, unknown>>;
     trained_steps?: number;
   };
   passed_gate: boolean;
