@@ -1,4 +1,4 @@
-"""Functioning internal tool ecosystem with strict validation, sandboxing, and SSRF controls."""
+"""Internal tools with argument validation, per-user workspaces, subprocess limits, and SSRF controls."""
 
 from __future__ import annotations
 
@@ -158,7 +158,7 @@ class ToolDefinition:
 
 
 class ToolRegistry:
-    """Registry and execution sandbox for NOVA AI's 14 internal tools."""
+    """Registry for NOVA AI internal tools and per-user workspace execution."""
 
     def __init__(
         self,
@@ -465,7 +465,7 @@ class ToolRegistry:
                     "exit_code": proc.returncode,
                     "stdout": proc.stdout[:16000],
                     "stderr": proc.stderr[:16000],
-                    "sandbox": "python3 -I isolated temp directory",
+                    "execution_mode": "temporary subprocess; not an OS security boundary",
                 }
             except subprocess.TimeoutExpired:
                 raise ToolExecutionError(
@@ -507,7 +507,7 @@ class ToolRegistry:
                     "exit_code": proc.returncode,
                     "stdout": proc.stdout[:16000],
                     "stderr": proc.stderr[:16000],
-                    "sandbox": "node isolated temp directory",
+                    "execution_mode": "temporary subprocess; not an OS security boundary",
                 }
             except subprocess.TimeoutExpired:
                 raise ToolExecutionError(
