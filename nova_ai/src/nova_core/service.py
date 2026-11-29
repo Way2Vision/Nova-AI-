@@ -428,7 +428,15 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
     if action == "list_dataset_catalog":
         from nova_core.data.registry import DatasetRegistry
 
-        return {"datasets": DatasetRegistry(root, store).list_datasets()}
+        datasets = DatasetRegistry(root, store).list_datasets()
+        if role == "admin":
+            return {"datasets": datasets}
+        return {
+            "datasets": [
+                item for item in datasets
+                if not item.get("created_by") or item.get("created_by") == user_id
+            ]
+        }
 
     if action == "ingest_dataset_texts":
         from nova_core.data.registry import DatasetRegistry
@@ -480,6 +488,12 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
     if action == "preview_dataset":
         from nova_core.data.registry import DatasetRegistry
 
+        record = store.get_dataset_record(payload["dataset_id"])
+        if not record:
+            raise ValueError("Dataset not found.")
+        owner_id = record.get("created_by")
+        if owner_id and owner_id != user_id and role != "admin":
+            raise ValueError("You do not have permission to preview this dataset.")
         return DatasetRegistry(root, store).preview_dataset(
             payload["dataset_id"], limit=int(payload.get("limit", 12))
         )
@@ -488,7 +502,9 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         from nova_core.data.registry import DatasetRegistry
 
         ok = DatasetRegistry(root, store).delete_custom_dataset(
-            payload["dataset_id"], user_id=payload.get("user_id")
+            payload["dataset_id"],
+            user_id=payload.get("user_id"),
+            role=payload.get("role", "user"),
         )
         return {"deleted": ok}
 
