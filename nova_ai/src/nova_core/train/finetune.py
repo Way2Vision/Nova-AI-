@@ -306,6 +306,203 @@ def prepare_preference_dataset(store: NovaStore) -> dict[str, Any]:
     }
 
 
+def _dpo_pair_loss(
+    policy_chosen: Any,
+    policy_rejected: Any,
+    reference_chosen: Any,
+    reference_rejected: Any,
+    beta: float = 0.1,
+) -> Any:
+    """Numerically stable DPO objective from chosen/rejected sequence log probabilities."""
+    import torch.nn.functional as F
+
+    if beta <= 0:
+        raise ValueError("DPO beta must be greater than zero.")
+    policy_margin = policy_chosen - policy_rejected
+    reference_margin = reference_chosen - reference_rejected
+    return -F.logsigmoid(beta * (policy_margin - reference_margin)).mean()
+
+
+def _sequence_completion_log_probability(
+    model: Any,
+    prompt_ids: list[int],
+    completion_ids: list[int],
+    max_seq_len: int,
+    device: Any,
+) -> Any:
+    """Sum next-token log probabilities over completion tokens only (never prompt tokens)."""
+    import torch
+    import torch.nn.functional as F
+
+    if not completion_ids:
+        raise ValueError("DPO completion must contain at least one token.")
+    completion = completion_ids[: max_seq_len - 1]
+    prompt_budget = max(1, max_seq_len - len(completion))
+    prompt = prompt_ids[-prompt_budget:]
+    full = prompt + completion
+    if len(full) < 2:
+        raise ValueError("DPO sequence is too short to score.")
+    input_ids = torch.tensor([full[:-1]], dtype=torch.long, device=device)
+    targets = torch.tensor(full[1:], dtype=torch.long, device=device)
+    logits, _, _ = model(input_ids)
+    token_logps = F.log_softmax(logits[0].float(), dim=-1).gather(
+        dim=-1, index=targets.unsqueeze(-1)
+    ).squeeze(-1)
+    positions = torch.arange(targets.numel(), device=device) + 1
+    completion_mask = positions >= len(prompt)
+    if not bool(completion_mask.any()):
+        raise ValueError("DPO sequence has no scored completion tokens after truncation.")
+    return token_logps[completion_mask].sum()
+
+
+def run_dpo_finetune(
+    *,
+    base_checkpoint: str | Path,
+    tokenizer: ByteLevelBPETokenizer,
+    preference_pairs: list[dict[str, str]],
+    output_dir: str | Path,
+    steps: int = 5,
+    learning_rate: float = 1e-4,
+    lora_rank: int = 4,
+    beta: float = 0.1,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Train NOVA LoRA adapters with Direct Preference Optimization on explicit pairs."""
+    import torch
+    from nova_core.model.transformer_torch import NovaTransformer
+
+    if not preference_pairs:
+        raise ValueError("DPO requires at least one validated chosen/rejected preference pair.")
+    if steps < 1 or lora_rank < 1 or learning_rate <= 0 or beta <= 0:
+        raise ValueError("DPO steps, LoRA rank, learning rate, and beta must be positive.")
+
+    seed_everything(seed)
+    random.seed(seed)
+    torch.manual_seed(seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    ckpt = torch.load(base_checkpoint, map_location=device, weights_only=False)
+    cfg = ModelConfig(**ckpt["config"])
+    rank = int(ckpt.get("lora_rank", 0)) or lora_rank
+    alpha = float(ckpt.get("lora_alpha", 0.0)) or float(2 * rank)
+
+    policy = NovaTransformer(cfg, lora_rank=rank, lora_alpha=alpha).to(device)
+    incompatible = policy.load_state_dict(ckpt["model_state_dict"], strict=False)
+    missing_base = [key for key in incompatible.missing_keys if ".lora_" not in key]
+    unexpected = list(incompatible.unexpected_keys)
+    if missing_base or unexpected:
+        raise ValueError(
+            "DPO checkpoint is incompatible with NOVA Transformer. "
+            f"Missing base keys: {missing_base}; unexpected keys: {unexpected}"
+        )
+
+    for name, parameter in policy.named_parameters():
+        parameter.requires_grad = ".lora_" in name
+    trainable = [parameter for parameter in policy.parameters() if parameter.requires_grad]
+    if not trainable:
+        raise RuntimeError("DPO has no trainable LoRA parameters; refusing a no-op optimization.")
+
+    # The reference is an immutable copy of the SFT policy before preference updates.
+    reference = NovaTransformer(cfg, lora_rank=rank, lora_alpha=alpha).to(device)
+    reference.load_state_dict(policy.state_dict())
+    reference.eval()
+    for parameter in reference.parameters():
+        parameter.requires_grad = False
+
+    encoded: list[tuple[list[int], list[int], list[int]]] = []
+    for pair in preference_pairs:
+        prompt_ids = tokenizer.encode(pair["prompt"], add_bos=True)
+        chosen_ids = tokenizer.encode(pair["chosen"], add_eos=True)
+        rejected_ids = tokenizer.encode(pair["rejected"], add_eos=True)
+        if not prompt_ids or not chosen_ids or not rejected_ids:
+            continue
+        if chosen_ids == rejected_ids:
+            continue
+        encoded.append((prompt_ids, chosen_ids, rejected_ids))
+    if not encoded:
+        raise ValueError("No usable tokenized DPO preference pairs remain after validation.")
+
+    optimizer = torch.optim.AdamW(trainable, lr=learning_rate, weight_decay=0.0)
+    history: list[dict[str, float]] = []
+    rng = random.Random(seed)
+    policy.train()
+    for step in range(1, steps + 1):
+        t0 = time.perf_counter()
+        optimizer.zero_grad(set_to_none=True)
+        batch = [encoded[rng.randrange(len(encoded))] for _ in range(min(4, len(encoded)))]
+        policy_chosen, policy_rejected = [], []
+        reference_chosen, reference_rejected = [], []
+        for prompt_ids, chosen_ids, rejected_ids in batch:
+            policy_chosen.append(_sequence_completion_log_probability(
+                policy, prompt_ids, chosen_ids, cfg.max_seq_len, device
+            ))
+            policy_rejected.append(_sequence_completion_log_probability(
+                policy, prompt_ids, rejected_ids, cfg.max_seq_len, device
+            ))
+            with torch.no_grad():
+                reference_chosen.append(_sequence_completion_log_probability(
+                    reference, prompt_ids, chosen_ids, cfg.max_seq_len, device
+                ))
+                reference_rejected.append(_sequence_completion_log_probability(
+                    reference, prompt_ids, rejected_ids, cfg.max_seq_len, device
+                ))
+
+        loss = _dpo_pair_loss(
+            torch.stack(policy_chosen),
+            torch.stack(policy_rejected),
+            torch.stack(reference_chosen),
+            torch.stack(reference_rejected),
+            beta=beta,
+        )
+        loss.backward()
+        grad_norm = float(torch.nn.utils.clip_grad_norm_(trainable, 1.0).item())
+        optimizer.step()
+        row = {
+            "step": float(step),
+            "loss": round(float(loss.detach().item()), 6),
+            "grad_norm": round(grad_norm, 5),
+            "pairs": float(len(batch)),
+            "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+        history.append(row)
+
+    out = Path(output_dir)
+    ckpt_dir = out / "checkpoints"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    tokenizer_path = out / "tokenizer.json"
+    tokenizer.save(tokenizer_path)
+    latest = ckpt_dir / "latest.pt"
+    payload = {
+        **ckpt,
+        "format": "nova-torch-ckpt-v1",
+        "step": int(ckpt.get("step", 0)) + steps,
+        "config": cfg.to_dict(),
+        "model_state_dict": policy.state_dict(),
+        "optimizer_state_dict": optimizer.state_dict(),
+        "tokenizer_path": str(tokenizer_path),
+        "train_type": "dpo_lora",
+        "lora_rank": rank,
+        "lora_alpha": alpha,
+        "dpo_beta": beta,
+        "dpo_pairs_used": len(encoded),
+        "dpo_history": history,
+        "reference_checkpoint": str(base_checkpoint),
+        "backend": "torch",
+    }
+    torch.save(payload, latest)
+    return {
+        "status": "completed",
+        "train_type": "dpo_lora",
+        "latest_checkpoint": str(latest),
+        "tokenizer_path": str(tokenizer_path),
+        "steps_completed": steps,
+        "cumulative_step": payload["step"],
+        "latest_loss": history[-1]["loss"],
+        "dpo_pairs_used": len(encoded),
+        "dpo_beta": beta,
+        "history": history,
+    }
+
+
 def run_preference_tuning(
     *,
     store: NovaStore,
@@ -315,7 +512,7 @@ def run_preference_tuning(
     steps: int = 5,
     learning_rate: float = 0.002,
 ) -> dict[str, Any]:
-    """Run controlled SFT + preference optimization over validated, consented user feedback."""
+    """Run consented feedback SFT, then genuine DPO when a PyTorch preference dataset exists."""
     prep = prepare_preference_dataset(store)
     if not prep["sft_docs"]:
         raise ValueError(
@@ -334,13 +531,39 @@ def run_preference_tuning(
         use_lora=is_torch_checkpoint,
         lora_rank=4,
     )
+
+    dpo_summary: dict[str, Any] | None = None
+    if is_torch_checkpoint and prep["dpo_pairs"]:
+        tokenizer = ByteLevelBPETokenizer.load(summary["tokenizer_path"])
+        dpo_dir = Path(output_dir) / "dpo"
+        dpo_summary = run_dpo_finetune(
+            base_checkpoint=summary["latest_checkpoint"],
+            tokenizer=tokenizer,
+            preference_pairs=prep["dpo_pairs"],
+            output_dir=dpo_dir,
+            steps=max(1, steps),
+            learning_rate=min(learning_rate, 1e-4),
+            lora_rank=4,
+        )
+        summary = {
+            **summary,
+            **dpo_summary,
+            "sft_checkpoint": summary["latest_checkpoint"],
+            "sft_steps_completed": summary["steps_completed"],
+            "dpo_checkpoint": dpo_summary["latest_checkpoint"],
+        }
+
     for fid in prep["feedback_ids"]:
         store.update_feedback_status(fid, "applied_in_training")
 
+    actual_dpo = bool(dpo_summary)
     return {
         **summary,
-        "train_type": "consented_feedback_sft_lora" if is_torch_checkpoint else "consented_feedback_sft_full",
+        "train_type": "consented_feedback_sft_then_dpo_lora" if actual_dpo else (
+            "consented_feedback_sft_lora" if is_torch_checkpoint else "consented_feedback_sft_full"
+        ),
         "consented_examples_used": len(prep["sft_docs"]),
-        "preference_pairs_detected_not_optimized": len(prep["dpo_pairs"]),
-        "preference_optimization": "not_run",
+        "preference_pairs_used": dpo_summary["dpo_pairs_used"] if dpo_summary else 0,
+        "preference_pairs_detected_not_optimized": 0 if actual_dpo else len(prep["dpo_pairs"]),
+        "preference_optimization": "dpo_lora" if actual_dpo else "not_run",
     }
