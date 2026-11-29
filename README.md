@@ -68,6 +68,7 @@ The repository includes a Render Blueprint (`render.yaml`) and a combined Node/P
 3. Render generates `NOVA_SESSION_SECRET`; keep it private and do not rotate it without planning to invalidate active sessions.
 4. The Blueprint mounts a persistent disk at `nova_ai/artifacts` for SQLite, user workspaces, and model checkpoints.
 5. The web service installs CPU-only PyTorch. Use a separate GPU-capable training machine for meaningful pretraining or larger fine-tuning runs; do not expect the Render web instance to train large models.
+6. Render defaults to one active training job and a 5,000-step cap to protect the serving instance. Raise `NOVA_MAX_ACTIVE_TRAINING_JOBS` and `NOVA_MAX_TRAINING_STEPS` only after provisioning appropriate compute and monitoring memory.
 
 The Docker image runs the Express/React application and its Python service in one container. The Render instance is a serving/control-plane deployment, not a GPU training cluster.
 
