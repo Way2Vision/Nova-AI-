@@ -1,5 +1,6 @@
 """Regression tests for dataset provenance, SSRF redirects, and RPC authorization."""
 from pathlib import Path
+import socket
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,7 +12,7 @@ from nova_core.db.store import NovaStore
 from nova_core.service import handle_rpc
 from nova_core.memory.manager import MemoryManager
 from nova_core.ops.scheduler import run_due_scheduled_tasks
-from nova_core.tools.registry import ToolExecutionError, ToolRegistry, _PublicRedirectHandler, _validate_public_http_url, user_workspace_path
+from nova_core.tools.registry import ToolExecutionError, ToolRegistry, _PublicRedirectHandler, _connect_to_public_address, _validate_public_http_url, user_workspace_path
 
 
 class TestSecurityHardening(unittest.TestCase):
@@ -31,6 +32,19 @@ class TestSecurityHardening(unittest.TestCase):
             _validate_public_http_url("http://127.0.0.1/private")
         with self.assertRaises(ToolExecutionError):
             _validate_public_http_url("http://169.254.169.254/latest/meta-data")
+
+    def test_dns_rebinding_is_blocked_at_socket_connect_time(self):
+        private_dns_answer = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", 80))
+        ]
+        # Even if a hostname was public during initial validation, a changed DNS
+        # answer is revalidated immediately before opening the socket.
+        with patch(
+            "nova_core.tools.registry.socket.getaddrinfo",
+            return_value=private_dns_answer,
+        ):
+            with self.assertRaises(ToolExecutionError):
+                _connect_to_public_address("public.example", 80, 5)
 
     def test_redirect_handler_blocks_redirect_to_private_network(self):
         handler = _PublicRedirectHandler()
