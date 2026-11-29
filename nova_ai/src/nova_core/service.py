@@ -531,6 +531,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"feedback": store.list_feedback(user_id=payload.get("user_id"))}
 
     if action == "run_feedback_tuning":
+        require_admin()
         from nova_core.train.finetune import run_preference_tuning
 
         base_ckpt, base_tok = _resolve_active_checkpoint(artifacts, store)
@@ -645,6 +646,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"task": task}
 
     if action == "run_scheduled_cycle":
+        require_admin()
         from nova_core.ops.scheduler import run_scheduled_maintenance_cycle
 
         return run_scheduled_maintenance_cycle(
