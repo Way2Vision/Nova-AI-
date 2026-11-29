@@ -251,7 +251,7 @@ class ToolRegistry:
             ToolDefinition(
                 name="python_exec",
                 category="coding",
-                description="Execute Python code inside an isolated temporary sandbox with strict timeout.",
+                description="Execute Python code in a temporary subprocess with a strict timeout; production use requires an OS-level sandbox.",
                 permission_tier="execute",
                 requires_approval=False,
                 handler=self._tool_python_exec,
@@ -261,7 +261,7 @@ class ToolRegistry:
             ToolDefinition(
                 name="javascript_exec",
                 category="coding",
-                description="Execute JavaScript code via Node.js inside an isolated temporary sandbox.",
+                description="Execute JavaScript in a temporary Node.js subprocess; production use requires an OS-level sandbox.",
                 permission_tier="execute",
                 requires_approval=False,
                 handler=self._tool_javascript_exec,
@@ -421,6 +421,14 @@ class ToolRegistry:
         raise ToolExecutionError(f"Unsupported file_ops action: {action}")
 
     def _tool_python_exec(self, _user_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        if (
+            os.environ.get("NODE_ENV", os.environ.get("NOVA_ENV", "")).lower() == "production"
+            and os.environ.get("NOVA_ALLOW_UNSANDBOXED_CODE_EXECUTION", "").lower() != "true"
+        ):
+            raise ToolExecutionError(
+                "Python execution is disabled in production because this subprocess is not an OS-level sandbox. "
+                "Configure a dedicated isolated execution service before enabling it."
+            )
         code = str(args.get("code", ""))
         if not code.strip():
             raise ToolExecutionError("Python code cannot be empty.")
@@ -456,6 +464,14 @@ class ToolRegistry:
                 )
 
     def _tool_javascript_exec(self, _user_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        if (
+            os.environ.get("NODE_ENV", os.environ.get("NOVA_ENV", "")).lower() == "production"
+            and os.environ.get("NOVA_ALLOW_UNSANDBOXED_CODE_EXECUTION", "").lower() != "true"
+        ):
+            raise ToolExecutionError(
+                "JavaScript execution is disabled in production because this subprocess is not an OS-level sandbox. "
+                "Configure a dedicated isolated execution service before enabling it."
+            )
         code = str(args.get("code", ""))
         if not code.strip():
             raise ToolExecutionError("JavaScript code cannot be empty.")
