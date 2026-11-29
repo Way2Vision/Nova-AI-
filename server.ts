@@ -449,9 +449,12 @@ async function createServer() {
   });
 
   // --- Models & Training ---
-  app.get('/api/models', requireAuth, async (_req, res) => {
+  app.get('/api/models', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('list_models'));
+      res.json(await callNovaRpc('list_models', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      }));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list models' });
     }
@@ -474,7 +477,10 @@ async function createServer() {
 
   app.get('/api/train/jobs', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('list_training_jobs', { user_id: req.authUser!.id }));
+      res.json(await callNovaRpc('list_training_jobs', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      }));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list jobs' });
     }
