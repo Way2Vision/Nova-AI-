@@ -872,7 +872,8 @@ def run_training_worker(job_id: str, resume: bool = False, repo_root: str | None
         )
         # Automatically activate the newly trained checkpoint if none is active yet
         settings = store.get_system_settings()
-        if not settings.get("active_checkpoint"):
+        owner = store.get_user_by_id(job["user_id"])
+        if not settings.get("active_checkpoint") and owner and owner.get("role") == "admin":
             store.update_system_settings(
                 {
                     "active_checkpoint": summary["latest_checkpoint"],
@@ -891,6 +892,9 @@ def _resolve_active_checkpoint(artifacts: Path, store: NovaStore) -> tuple[str, 
     tok = settings.get("active_tokenizer") or ""
     if ckpt and Path(ckpt).exists():
         return ckpt, tok
+    if any(os.environ.get(name, "").lower() == "production" for name in ("NODE_ENV", "NOVA_ENV")):
+        # Production models are activated only through the administrator-gated promotion flow.
+        return "", ""
     runs_dir = artifacts / "runs"
     if runs_dir.exists():
         candidates = sorted(
