@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -1295,6 +1295,45 @@ class NovaStore:
             }
         )
         return item
+
+    def claim_scheduled_task_run(
+        self,
+        task_id: str,
+        interval_seconds: float,
+        now: datetime | None = None,
+    ) -> bool:
+        """Atomically claim a due task so multiple app replicas cannot execute it twice."""
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        current = current.astimezone(timezone.utc)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT enabled, last_run_at FROM scheduled_tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            if not row or not bool(row["enabled"]):
+                conn.rollback()
+                return False
+            last_run_raw = row["last_run_at"]
+            if last_run_raw:
+                try:
+                    last_run = datetime.fromisoformat(str(last_run_raw))
+                    if last_run.tzinfo is None:
+                        last_run = last_run.replace(tzinfo=timezone.utc)
+                    if current - last_run.astimezone(timezone.utc) < timedelta(seconds=max(0.0, interval_seconds)):
+                        conn.rollback()
+                        return False
+                except (TypeError, ValueError):
+                    # Invalid timestamps are treated as due to allow recovery.
+                    pass
+            conn.execute(
+                "UPDATE scheduled_tasks SET last_run_at = ? WHERE id = ?",
+                (current.isoformat(), task_id),
+            )
+            conn.commit()
+            return True
 
     def mark_scheduled_task_run(self, task_id: str) -> None:
         with self._connect() as conn:
