@@ -84,6 +84,13 @@ def promote_with_gate(
     if not ver:
         raise ValueError(f"Checkpoint not registered: {checkpoint_path}")
 
+    candidate_run_id = Path(checkpoint_path).resolve().parent.parent.name
+    candidate_job = store.get_training_job(candidate_run_id)
+    if candidate_job and candidate_job.get("status") != "completed":
+        raise ValueError(
+            "Promotion blocked: the candidate training job must finish successfully before evaluation and publishing."
+        )
+
     # Private user-uploaded corpora may train personal candidates but cannot
     # silently become part of the shared production model.
     run_dir = Path(checkpoint_path).resolve().parent.parent
