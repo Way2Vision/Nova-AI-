@@ -220,8 +220,13 @@ def run_due_scheduled_tasks(
                     # An invalid timestamp is treated as due so the task can recover.
                     pass
 
-            # Claim the run before execution to avoid repeated work after an exception.
-            store.mark_scheduled_task_run(task["id"])
+            # Atomically claim the run; only one server replica can execute it.
+            if not store.claim_scheduled_task_run(
+                task["id"],
+                interval.total_seconds(),
+                current,
+            ):
+                continue
             try:
                 if task["tool_name"] == "continuous_learning_cycle":
                     result = run_scheduled_maintenance_cycle(
