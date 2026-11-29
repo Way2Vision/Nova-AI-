@@ -476,6 +476,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"hardware": probe_hardware(root)}
 
     if action == "check_training_feasibility":
+        require_admin()
         from nova_core.hardware.probe import assess_training_feasibility
 
         m_cfg = ModelConfig(**payload["model_config"])
@@ -483,6 +484,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return assess_training_feasibility(m_cfg, t_cfg)
 
     if action == "list_dataset_catalog":
+        require_admin()
         from nova_core.data.registry import DatasetRegistry
 
         datasets = DatasetRegistry(root, store).list_datasets()
@@ -496,6 +498,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         }
 
     if action == "ingest_dataset_texts":
+        require_admin()
         from nova_core.data.registry import DatasetRegistry
 
         raw_texts = payload.get("texts")
@@ -530,6 +533,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"dataset": rec}
 
     if action == "ingest_dataset_url":
+        require_admin()
         from nova_core.data.registry import DatasetRegistry
 
         rec = DatasetRegistry(root, store).ingest_from_permitted_url(
@@ -543,6 +547,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"dataset": rec}
 
     if action == "preview_dataset":
+        require_admin()
         from nova_core.data.registry import DatasetRegistry
 
         record = store.get_dataset_record(payload["dataset_id"])
@@ -556,6 +561,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         )
 
     if action == "delete_dataset":
+        require_admin()
         from nova_core.data.registry import DatasetRegistry
 
         ok = DatasetRegistry(root, store).delete_custom_dataset(
@@ -679,6 +685,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
 
     if action == "run_feedback_tuning":
         require_admin()
+        require_admin()
         from nova_core.train.finetune import run_preference_tuning
 
         base_ckpt, base_tok = _resolve_active_checkpoint(artifacts, store)
@@ -723,6 +730,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return KnowledgeAcquisitionEngine(store, memory).refresh_due_sources(payload["user_id"])
 
     if action == "run_evaluation":
+        require_admin()
         from nova_core.eval.evaluator import run_evaluation
 
         ckpt_path = str(payload.get("checkpoint_path") or _resolve_active_checkpoint(artifacts, store)[0])
@@ -739,6 +747,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"report": rep}
 
     if action == "list_evaluations":
+        require_admin()
         from nova_core.ops.scheduler import sync_model_versions_from_disk
 
         sync_model_versions_from_disk(artifacts, store)
@@ -749,6 +758,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         }
 
     if action == "compare_evaluations":
+        require_admin()
         from nova_core.eval.evaluator import compare_evaluation_reports
 
         rep_a = store.get_evaluation_report(payload["baseline_report_id"])
