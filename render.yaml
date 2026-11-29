@@ -23,5 +23,7 @@ services:
         sync: false
       - key: NOVA_SCHEDULER_ENABLED
         value: "true"
+      - key: NOVA_TRUST_PROXY_HOPS
+        value: "1"
       - key: NOVA_ALLOW_UNSANDBOXED_CODE_EXECUTION
         value: "false"
