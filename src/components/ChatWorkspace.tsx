@@ -19,6 +19,7 @@ interface ChatWorkspaceProps {
   token: string;
   activeCheckpoint: string;
   checkpoints: CheckpointInfo[];
+  canTrain: boolean;
   onGoToTraining: () => void;
   onRunCodeSnippet: (lang: string, code: string) => void;
 }
@@ -27,6 +28,7 @@ export function ChatWorkspace({
   token,
   activeCheckpoint,
   checkpoints,
+  canTrain,
   onGoToTraining,
   onRunCodeSnippet,
 }: ChatWorkspaceProps) {
@@ -404,18 +406,20 @@ export function ChatWorkspace({
             <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
               {activeCheckpoint
                 ? `Checkpoint: ${activeCheckpoint.split('/').slice(-3).join('/')}`
-                : 'No checkpoint active — train a model in Training Studio'}
+                : canTrain
+                  ? 'No published model — train, evaluate and publish a candidate'
+                  : 'NOVA has no published model yet'}
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {!activeCheckpoint && (
+            {!activeCheckpoint && canTrain && (
               <button
                 type="button"
                 onClick={onGoToTraining}
                 className="px-3 py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-md cursor-pointer"
               >
-                Train Starter Model
+                Open Training Studio
               </button>
             )}
             <button
