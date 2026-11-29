@@ -31,6 +31,25 @@ def _paths(repo_root: str | None = None) -> tuple[Path, Path, NovaStore, MemoryM
 
 def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = None) -> dict[str, Any]:
     root, artifacts, store, memory, tools, agent = _paths(repo_root)
+    user_id = str(payload.get("user_id") or "")
+    role = str(payload.get("role") or "")
+
+    def require_admin() -> None:
+        if role != "admin":
+            raise ValueError("Admin role required for this operation.")
+
+    def resolve_checkpoint_path(raw_path: str) -> Path:
+        candidate = Path(raw_path).expanduser().resolve()
+        runs_root = (artifacts / "runs").resolve()
+        try:
+            candidate.relative_to(runs_root)
+        except ValueError as exc:
+            raise ValueError("Checkpoint must be inside NOVA's managed artifacts/runs directory.") from exc
+        if not candidate.is_file():
+            raise ValueError("Checkpoint file does not exist.")
+        if not (candidate.name.endswith(".nvckpt.json") or candidate.suffix == ".pt"):
+            raise ValueError("Unsupported checkpoint format.")
+        return candidate
 
     # --- Auth & Users ---
     if action == "auth_status":
@@ -187,12 +206,25 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         }
 
     if action == "select_checkpoint":
-        ckpt_path = str(payload.get("checkpoint_path", ""))
-        tok_path = str(payload.get("tokenizer_path", ""))
-        if ckpt_path and not Path(ckpt_path).exists():
-            raise ValueError(f"Checkpoint file not found: {ckpt_path}")
+        require_admin()
+        ckpt = resolve_checkpoint_path(str(payload.get("checkpoint_path", "")))
+        run_dir = ckpt.parent.parent.resolve()
+        tok_raw = str(payload.get("tokenizer_path", "")).strip()
+        tok_path = ""
+        if tok_raw:
+            tok = Path(tok_raw).expanduser().resolve()
+            try:
+                tok.relative_to(run_dir)
+            except ValueError as exc:
+                raise ValueError("Tokenizer must be inside the checkpoint's run directory.") from exc
+            if not tok.is_file() or tok.name != "tokenizer.json":
+                raise ValueError("Tokenizer file is missing or invalid.")
+            tok_path = str(tok)
+        else:
+            default_tok = run_dir / "tokenizer.json"
+            tok_path = str(default_tok) if default_tok.is_file() else ""
         settings = store.update_system_settings(
-            {"active_checkpoint": ckpt_path, "active_tokenizer": tok_path}
+            {"active_checkpoint": str(ckpt), "active_tokenizer": tok_path}
         )
         return {"settings": settings}
 
@@ -269,6 +301,8 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
                 }
         if not job:
             raise ValueError("Training job not found.")
+        if job.get("user_id") not in {user_id, "curriculum"} and role != "admin":
+            raise ValueError("Forbidden: this training job belongs to another user.")
         return {"job": job}
 
     if action == "create_training_job":
@@ -546,9 +580,10 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         ckpt_path = str(payload.get("checkpoint_path") or _resolve_active_checkpoint(artifacts, store)[0])
         if not ckpt_path:
             raise ValueError("No checkpoint specified or active for evaluation.")
+        safe_ckpt = resolve_checkpoint_path(ckpt_path)
         rep = run_evaluation(
             store=store,
-            checkpoint_path=ckpt_path,
+            checkpoint_path=safe_ckpt,
             tokenizer_path=payload.get("tokenizer_path"),
             user_id=payload.get("user_id"),
             artifacts_dir=artifacts,
@@ -559,8 +594,9 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         from nova_core.ops.scheduler import sync_model_versions_from_disk
 
         sync_model_versions_from_disk(artifacts, store)
+        require_admin_if_needed = role == "admin"
         return {
-            "reports": store.list_evaluation_reports(limit=30),
+            "reports": store.list_evaluation_reports(limit=30, user_id=None if require_admin_if_needed else user_id),
             "versions": store.list_model_versions(),
         }
 
@@ -571,9 +607,14 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         rep_b = store.get_evaluation_report(payload["candidate_report_id"])
         if not rep_a or not rep_b:
             raise ValueError("Both baseline and candidate evaluation reports are required.")
+        if role != "admin" and (
+            rep_a.get("user_id") != user_id or rep_b.get("user_id") != user_id
+        ):
+            raise ValueError("Forbidden: evaluation reports belong to another user.")
         return {"comparison": compare_evaluation_reports(rep_a, rep_b)}
 
     if action == "promote_model_version":
+        require_admin()
         from nova_core.ops.scheduler import promote_with_gate
 
         return promote_with_gate(
@@ -585,6 +626,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         )
 
     if action == "rollback_model_version":
+        require_admin()
         rolled = store.rollback_production_model()
         store.log_audit(payload["user_id"], "model:rollback", rolled["checkpoint_path"], "ok", {})
         return {"production": rolled}
@@ -634,7 +676,6 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         task = agent.run_task(
             user_id=payload["user_id"],
             goal=payload["goal"],
-            auto_approve=bool(payload.get("auto_approve", False)),
         )
         return {"task": task}
 
