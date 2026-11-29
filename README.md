@@ -57,6 +57,7 @@ Requirements: Node.js 22+, Python 3.11+, and a supported PyTorch build for GPU t
 
 - **Operational safeguards:** authenticated requests re-check current account/role state; scheduled jobs use atomic SQLite claims so multiple web replicas do not execute the same due task concurrently.
 - **Outbound network safety:** web and dataset fetches validate each redirect and pin DNS-resolved public IPs at connection time to reduce SSRF and DNS-rebinding risk.
+- **Reverse-proxy awareness:** Render is configured as one trusted proxy hop so IP-based login/registration rate limits use the client IP rather than the shared proxy address.
 
 ## Deploy to Render
 
