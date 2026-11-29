@@ -82,19 +82,32 @@ function rateLimit(maxHits: number, windowMs: number) {
   };
 }
 
-function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   const auth = req.headers.authorization || '';
   if (!auth.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
   }
-  const user = verifyToken(auth.slice(7).trim());
-  if (!user) {
+  const tokenUser = verifyToken(auth.slice(7).trim());
+  if (!tokenUser) {
     res.status(401).json({ error: 'Session expired or invalid.' });
     return;
   }
-  req.authUser = user;
-  next();
+  try {
+    // Never trust role claims for authorization after login: re-read the account
+    // so disabled/deleted users and demoted admins lose access immediately.
+    const current = await callNovaRpc('get_user', { user_id: tokenUser.id });
+    const account = current.user as { id: string; email: string; role: string } | undefined;
+    if (!account || account.id !== tokenUser.id) {
+      res.status(401).json({ error: 'Account is no longer available.' });
+      return;
+    }
+    req.authUser = { ...tokenUser, email: account.email, role: account.role };
+    next();
+  } catch {
+    // Fail closed if account state cannot be verified.
+    res.status(503).json({ error: 'Unable to verify account status. Please retry.' });
+  }
 }
 
 function runPython(
