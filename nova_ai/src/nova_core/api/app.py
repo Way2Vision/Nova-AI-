@@ -35,7 +35,7 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
 
     app = FastAPI(title="NOVA AI Platform API", version="0.2.0")
     env_secret = os.environ.get("NOVA_SESSION_SECRET", "")
-    if os.environ.get("NODE_ENV", os.environ.get("NOVA_ENV", "")).lower() == "production" and len(env_secret) < 32:
+    if any(os.environ.get(name, "").lower() == "production" for name in ("NODE_ENV", "NOVA_ENV")) and len(env_secret) < 32:
         raise RuntimeError("NOVA_SESSION_SECRET must be set to at least 32 characters in production.")
     session_secret = env_secret if len(env_secret) >= 32 else secrets.token_hex(32)
 
