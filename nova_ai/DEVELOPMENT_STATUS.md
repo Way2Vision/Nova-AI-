@@ -35,7 +35,7 @@
 ## 3. Acceptance Verification Checklist
 
 - [x] **Unit & Integration Test Suite**: CI runs the Python unittest suite, including config validation, hardware estimation, tokenizer round-trips, training/checkpoint recovery, LoRA/DPO, evaluation, SSRF, dataset provenance, scheduler, per-user workspace isolation, admin bootstrap, and approval-gate regressions. See the latest GitHub Actions run for the authoritative count and result.
-- [x] **End-to-End Live Web Server & API Verification** (Port 3000 Express + React frontend compilation & `tsc --noEmit` lint, 401 auth enforcement, admin register/login, background `nova-pico-local` training job with real loss reduction `6.2504 -> 5.9616`, streaming chat from trained checkpoint + clean regenerate, isolated Python & Node.js sandboxes + path confinement, memory secret rejection + RAG search, agent destructive approval gate, and admin audit trail).
+- [x] **End-to-End Live Web Server & API Verification** (Port 3000 Express + React frontend compilation & `tsc --noEmit` lint, 401 auth enforcement, admin register/login, background `nova-pico-local` training job with real loss reduction `6.2504 -> 5.9616`, streaming chat from trained checkpoint + clean regenerate, local development subprocess execution + per-user workspace path confinement, memory secret rejection + RAG search, agent destructive approval gate, and admin audit trail).
 
 
 ## 4. Production Audit Corrections (2026-11-29)
