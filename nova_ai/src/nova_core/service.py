@@ -237,7 +237,8 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
 
     # --- Training Jobs ---
     if action == "list_training_jobs":
-        jobs = store.list_training_jobs(payload.get("user_id"))
+        require_admin()
+        jobs = store.list_training_jobs()
         seen_ids = {j["id"] for j in jobs}
         runs_dir = artifacts / "runs"
         if runs_dir.exists():
@@ -273,6 +274,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"jobs": jobs}
 
     if action == "get_training_job":
+        require_admin()
         job = store.get_training_job(payload["job_id"])
         if not job:
             manifest_file = artifacts / "runs" / payload["job_id"] / "run_manifest.json"
@@ -313,6 +315,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"job": job}
 
     if action == "create_training_job":
+        require_admin()
         dataset_id = str(payload.get("dataset_id", "nova_core_foundations"))
         if dataset_id not in STARTER_DATASETS:
             dataset_record = store.get_dataset_record(dataset_id)
@@ -362,6 +365,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"job": job}
 
     if action == "control_training_job":
+        require_admin()
         job_id = payload["job_id"]
         signal = payload["signal"]  # paused | stopped | running
         job = store.get_training_job(job_id)
@@ -523,6 +527,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"deleted": ok}
 
     if action == "run_sft_finetune":
+        require_admin()
         from nova_core.train.finetune import run_sft_finetune
 
         dataset_id = str(payload.get("dataset_id", "nova_chatgpt_omni_curriculum"))
