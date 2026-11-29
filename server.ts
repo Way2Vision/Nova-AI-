@@ -851,7 +851,7 @@ async function createServer() {
   });
 
   // --- Evaluation, Comparison, Gated Promotion & Rollback ---
-  app.get('/api/evals', requireAuth, async (_req, res) => {
+  app.get('/api/evals', requireAuth, async (req: AuthedRequest, res) => {
     try {
       res.json(await callNovaRpc('list_evaluations', {
         user_id: req.authUser!.id,
