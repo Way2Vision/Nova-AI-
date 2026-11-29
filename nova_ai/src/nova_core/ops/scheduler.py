@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from nova_core.db.store import NovaStore
+from nova_core.data.starter_corpus import STARTER_DATASETS
 from nova_core.eval.evaluator import run_evaluation
 from nova_core.knowledge.acquisition import KnowledgeAcquisitionEngine
 from nova_core.memory.manager import MemoryManager
@@ -80,11 +81,13 @@ def promote_with_gate(
     run_dir = Path(checkpoint_path).resolve().parent.parent
     manifest_path = run_dir / "run_manifest.json"
     dataset_id = ""
+    manifest: dict[str, Any] = {}
     if manifest_path.is_file():
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             dataset_id = str(manifest.get("dataset_id", ""))
         except Exception:
+            manifest = {}
             dataset_id = ""
     if not dataset_id:
         for job in store.list_training_jobs():
@@ -92,9 +95,13 @@ def promote_with_gate(
             if job_checkpoint and Path(job_checkpoint).resolve() == Path(checkpoint_path).resolve():
                 dataset_id = str(job.get("dataset_id", ""))
                 break
-    if dataset_id:
+    if dataset_id and dataset_id not in STARTER_DATASETS:
         dataset_record = store.get_dataset_record(dataset_id)
-        dataset_owner = dataset_record.get("created_by") if dataset_record else None
+        if not dataset_record:
+            raise ValueError(
+                "Promotion blocked: the candidate's custom dataset provenance is unavailable."
+            )
+        dataset_owner = manifest.get("dataset_owner_id") or dataset_record.get("created_by")
         if dataset_owner and dataset_owner != user_id:
             raise ValueError(
                 "Promotion blocked: this candidate was trained on another user's private dataset. "
