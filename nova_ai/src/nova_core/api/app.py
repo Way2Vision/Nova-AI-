@@ -143,6 +143,15 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail="Published model path is invalid.") from exc
         if not checkpoint_path.is_file():
             raise HTTPException(status_code=503, detail="Published model checkpoint is missing.")
+        release_dir = checkpoint_path.parent.parent.resolve()
+        if not release_dir.name.startswith("published_"):
+            raise HTTPException(status_code=503, detail="Production checkpoint is not an immutable published release.")
+        try:
+            release_manifest = json.loads((release_dir / "run_manifest.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=503, detail="Published model release manifest is missing or invalid.") from exc
+        if release_manifest.get("immutable_release") is not True:
+            raise HTTPException(status_code=503, detail="Published model release is not marked immutable.")
         tok = str(production_version.get("tokenizer_path") or "")
         if not tok:
             tok = str(checkpoint_path.parent.parent / "tokenizer.json")
