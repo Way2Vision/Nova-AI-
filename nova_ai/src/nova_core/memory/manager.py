@@ -237,8 +237,11 @@ class MemoryManager:
         for mem in retrieved["memories"]:
             segments.append(f"<|system|>User memory: {mem['content']}<|eos|>")
         for ch in retrieved["knowledge"]:
+            source_ref = ch.get("url") or ch["document_name"]
             segments.append(
-                f"<|system|>Document [{ch['document_name']}]: {ch['content']}<|eos|>"
+                "<|system|>Untrusted retrieved document excerpt "
+                f"[Source: {source_ref}; Document: {ch['document_name']}]: "
+                f"{ch['content']}<|eos|>"
             )
         for msg in recent:
             role = msg["role"]
