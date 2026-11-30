@@ -9,6 +9,7 @@ the existing `knowledge_chunks` rows remain intact.
 - Local sentence embeddings through Sentence Transformers.
 - Persistent vectors in a separate `nova_rag2_embeddings` SQLite table.
 - Hybrid keyword + semantic ranking using reciprocal-rank fusion.
+- Optional cross-encoder reranking for a smaller top candidate pool.
 - Lazy backfill of documents that were indexed before RAG 2.0 was enabled.
 - User-scoped vector reads and writes.
 - Optional CPU execution; no Kaggle GPU is required.
@@ -32,6 +33,8 @@ NOVA_RAG2_ENABLED=true
 NOVA_RAG2_EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
 NOVA_RAG2_DEVICE=cpu
 NOVA_RAG2_BATCH_SIZE=32
+# Optional: enable a cross-encoder after hybrid retrieval (leave unset initially).
+# NOVA_RAG2_RERANKER_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
 ```
 
 The embedding model is downloaded by Sentence Transformers on first use and
@@ -58,9 +61,11 @@ explicit access-control and administration design.
 ## Ranking and limitations
 
 The first release uses reciprocal-rank fusion (45% lexical rank, 55% semantic
-rank) so lexical and cosine scores do not need to share a numeric scale. The
-embedding model is a general-purpose sentence encoder, not a domain-specific
-reranker. Results must be evaluated against a representative, held-out corpus
+rank) so lexical and cosine scores do not need to share a numeric scale. An
+optional cross-encoder can rerank the top five-times-K candidate pool when
+`NOVA_RAG2_RERANKER_MODEL` is configured. Keep it disabled until latency and
+quality are measured. The default embedding model is a general-purpose sentence
+encoder, not a domain-specific reranker. Results must be evaluated against a representative, held-out corpus
 before making RAG 2.0 the production default.
 
 This implementation preserves the current source metadata for citations, but
@@ -74,7 +79,7 @@ From the repository root:
 
 ```bash
 cd nova_ai
-PYTHONPATH=src python -m unittest tests.test_rag2 -v
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_rag2.py' -v
 ```
 
 The tests use a deterministic fake embedder and do not download a model.
