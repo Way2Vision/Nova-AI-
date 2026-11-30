@@ -123,6 +123,12 @@ def promote_with_gate(
                 "The dataset owner must explicitly transfer/share it before shared-model promotion."
             )
 
+    if Path(checkpoint_path).name == "adapter_config.json":
+        raise ValueError(
+            "Hugging Face PEFT candidates require a reviewed independent benchmark report and "
+            "a PEFT-specific immutable publication workflow. The native checkpoint promotion path cannot publish this adapter."
+        )
+
     report_id = ver.get("eval_report_id") or ""
     report = store.get_evaluation_report(report_id) if report_id else None
     if not report and force_eval:
