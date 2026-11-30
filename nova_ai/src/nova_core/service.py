@@ -113,7 +113,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
             "checkpoint_path": str(required_adapter_files[0]),
             "tokenizer_path": str(tokenizer_dir),
             "train_type": "qlora",
-            "step": int(manifest.get("train_examples", 0)),
+            "step": 0,
             "train_loss": manifest.get("evaluation_metrics", {}).get("eval_loss"),
             "status": "candidate",
         })
@@ -795,6 +795,38 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         from nova_core.knowledge.acquisition import KnowledgeAcquisitionEngine
 
         return KnowledgeAcquisitionEngine(store, memory).refresh_due_sources(payload["user_id"])
+
+    if action == "import_peft_evaluation_report":
+        require_admin()
+        from nova_core.ops.peft_lifecycle import import_peft_evaluation_report
+
+        report = import_peft_evaluation_report(
+            store=store,
+            artifacts_dir=artifacts,
+            candidate_dir=str(payload.get("candidate_dir") or ""),
+            results_dir=str(payload.get("results_dir") or ""),
+            model_label=str(payload.get("model_label") or ""),
+            user_id=user_id,
+        )
+        return {"report": report}
+
+    if action == "approve_peft_evaluation_report":
+        require_admin()
+        from nova_core.ops.peft_lifecycle import approve_peft_evaluation_report
+
+        report = approve_peft_evaluation_report(
+            store=store,
+            artifacts_dir=artifacts,
+            report_id=str(payload.get("report_id") or ""),
+            user_id=user_id,
+            reviewed_question_ids=list(payload.get("reviewed_question_ids") or []),
+            human_review_passed=payload.get("human_review_passed") is True,
+            human_review_notes=str(payload.get("human_review_notes") or ""),
+            dataset_license_review_passed=payload.get("dataset_license_review_passed") is True,
+            base_model_license_review_passed=payload.get("base_model_license_review_passed") is True,
+            license_review_notes=str(payload.get("license_review_notes") or ""),
+        )
+        return {"report": report}
 
     if action == "run_evaluation":
         require_admin()

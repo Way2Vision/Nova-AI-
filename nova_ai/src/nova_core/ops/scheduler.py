@@ -14,6 +14,7 @@ from nova_core.data.starter_corpus import STARTER_DATASETS
 from nova_core.eval.evaluator import run_evaluation
 from nova_core.knowledge.acquisition import KnowledgeAcquisitionEngine
 from nova_core.memory.manager import MemoryManager
+from nova_core.ops.peft_lifecycle import promote_peft_with_gate
 from nova_core.train.finetune import prepare_preference_dataset, run_preference_tuning
 from nova_core.tools.registry import ToolRegistry, user_workspace_path
 
@@ -66,6 +67,46 @@ def sync_model_versions_from_disk(artifacts_dir: Path, store: NovaStore) -> list
                     "status": version_status,
                 }
             )
+    if runs_dir.exists():
+        for adapter_config in sorted(runs_dir.rglob("adapter_config.json")):
+            if adapter_config.parent.name != "adapter":
+                continue
+            run_dir = adapter_config.parent.parent
+            manifest_file = run_dir / "run_manifest.json"
+            if not manifest_file.is_file():
+                continue
+            try:
+                manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if manifest.get("model_format") != "huggingface_peft":
+                continue
+            if not (adapter_config.parent / "adapter_model.safetensors").is_file():
+                continue
+            tokenizer_dir = Path(str(manifest.get("tokenizer_path") or run_dir / "tokenizer")).resolve()
+            try:
+                tokenizer_dir.relative_to(run_dir.resolve())
+            except ValueError:
+                continue
+            if not tokenizer_dir.is_dir():
+                continue
+            checkpoint = str(adapter_config.resolve())
+            is_prod = checkpoint == str(Path(prod_ckpt).resolve()) if prod_ckpt else False
+            previous = existing_versions.get(checkpoint, {})
+            version_status = "production" if is_prod else (
+                "candidate" if previous.get("status") == "production" else (previous.get("status") or "candidate")
+            )
+            store.upsert_model_version({
+                "model_name": str(manifest.get("model_name", run_dir.name)),
+                "checkpoint_path": checkpoint,
+                "tokenizer_path": str(tokenizer_dir),
+                "train_type": "qlora",
+                "step": int(manifest.get("train_examples", 0)),
+                "train_loss": (manifest.get("evaluation_metrics") or {}).get("eval_loss"),
+                "eval_score": manifest.get("evaluation_score"),
+                "eval_report_id": str(manifest.get("evaluation_report_id") or ""),
+                "status": version_status,
+            })
     return store.list_model_versions()
 
 
@@ -124,9 +165,11 @@ def promote_with_gate(
             )
 
     if Path(checkpoint_path).name == "adapter_config.json":
-        raise ValueError(
-            "Hugging Face PEFT candidates require a reviewed independent benchmark report and "
-            "a PEFT-specific immutable publication workflow. The native checkpoint promotion path cannot publish this adapter."
+        return promote_peft_with_gate(
+            store=store,
+            checkpoint_path=checkpoint_path,
+            user_id=user_id,
+            artifacts_dir=artifacts_dir,
         )
 
     report_id = ver.get("eval_report_id") or ""

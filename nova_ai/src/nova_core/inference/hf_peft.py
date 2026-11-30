@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 from pathlib import Path
 import re
@@ -150,6 +152,27 @@ class HuggingFacePeftProvider(ModelProvider):
             raise RuntimeError(f"Hugging Face generation failed: {errors[0]}") from errors[0]
 
 
+def verify_peft_artifact_hashes(release_dir: str | Path, expected_hashes: dict[str, str]) -> None:
+    """Verify every adapter/tokenizer file listed in the immutable release manifest."""
+    root = Path(release_dir).resolve()
+    if not isinstance(expected_hashes, dict) or not expected_hashes:
+        raise ValueError("Published PEFT release has no artifact integrity hashes.")
+    for relative_name, expected in expected_hashes.items():
+        raw_path = root / str(relative_name)
+        if raw_path.is_symlink():
+            raise ValueError(f"Published PEFT artifact is unsafe: {relative_name}")
+        path = raw_path.resolve()
+        try:
+            path.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("Published PEFT artifact hash path escapes its release directory.") from exc
+        if not path.is_file():
+            raise ValueError(f"Published PEFT artifact is missing: {relative_name}")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if not hmac.compare_digest(digest, str(expected)):
+            raise ValueError(f"Published PEFT artifact checksum mismatch: {relative_name}")
+
+
 def load_published_peft_provider(
     checkpoint_path: str | Path,
     tokenizer_path: str | Path,
@@ -168,6 +191,12 @@ def load_published_peft_provider(
         raise ValueError("Refusing to load a PEFT adapter that is not an immutable published release.")
     if manifest.get("model_format") != "huggingface_peft":
         raise ValueError("Published release manifest does not declare the Hugging Face PEFT format.")
+    verify_peft_artifact_hashes(release_dir, manifest.get("artifact_sha256") or {})
+    adapter_config = json.loads((adapter_dir / "adapter_config.json").read_text(encoding="utf-8"))
+    manifest_base = str(manifest.get("base_model") or "")
+    adapter_base = str(adapter_config.get("base_model_name_or_path") or "")
+    if not manifest_base or (adapter_base and adapter_base != manifest_base):
+        raise ValueError("PEFT adapter base-model metadata does not match the immutable release manifest.")
     if str(Path(manifest.get("adapter_path", adapter_dir)).resolve()) != str(adapter_dir):
         raise ValueError("Published PEFT adapter path does not match its release manifest.")
     if str(Path(manifest.get("tokenizer_path", tokenizer_path)).resolve()) != str(Path(tokenizer_path).resolve()):
