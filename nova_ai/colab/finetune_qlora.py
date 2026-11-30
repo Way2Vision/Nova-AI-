@@ -170,7 +170,11 @@ def main() -> None:
         trust_remote_code=False,
     )
     model.config.use_cache = False
-    model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+    model = prepare_model_for_kbit_training(
+        model,
+        use_gradient_checkpointing=True,
+        gradient_checkpointing_kwargs={"use_reentrant": False},
+    )
     lora = LoraConfig(
         r=args.lora_rank,
         lora_alpha=args.lora_rank * 2,
@@ -180,6 +184,10 @@ def main() -> None:
         target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
     )
     model = get_peft_model(model, lora)
+    # Ensure the embedding outputs participate in autograd. This is required by
+    # re-entrant checkpointing and is a safe compatibility guard for PEFT stacks.
+    if hasattr(model, "enable_input_require_grads"):
+        model.enable_input_require_grads()
     model.print_trainable_parameters()
 
     training_args = TrainingArguments(
@@ -190,6 +198,7 @@ def main() -> None:
         per_device_eval_batch_size=1,
         gradient_accumulation_steps=args.grad_accum,
         gradient_checkpointing=True,
+        gradient_checkpointing_kwargs={"use_reentrant": False},
         fp16=True,
         bf16=False,
         optim="paged_adamw_8bit",
