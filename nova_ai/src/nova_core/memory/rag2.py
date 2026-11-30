@@ -40,7 +40,12 @@ class SentenceTransformerEmbedder:
                     "Install nova_ai/requirements-rag2.txt or disable NOVA_RAG2_ENABLED."
                 ) from exc
             device = os.getenv("NOVA_RAG2_DEVICE", "cpu")
-            self._model = SentenceTransformer(self.model_name, device=device)
+            try:
+                self._model = SentenceTransformer(self.model_name, device=device)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Could not load RAG 2.0 embedding model '{self.model_name}'."
+                ) from exc
         vectors = self._model.encode(
             list(texts),
             normalize_embeddings=True,
