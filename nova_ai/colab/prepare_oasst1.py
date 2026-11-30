@@ -66,7 +66,9 @@ def main() -> None:
         while current and current.get("message_id") not in visited and len(chain) < 8:
             visited.add(current.get("message_id"))
             role, content = current.get("role"), clean_text(current.get("text"))
-            if role not in ("prompter", "assistant") or not content or len(content) > 6000:
+            if (role not in ("prompter", "assistant") or not content or len(content) > 6000
+                    or current.get("deleted") is True or current.get("lang") not in languages
+                    or flagged(current.get("labels"), current.get("detoxify"))):
                 chain = []
                 break
             chain.append({"role": "user" if role == "prompter" else "assistant", "content": content})
