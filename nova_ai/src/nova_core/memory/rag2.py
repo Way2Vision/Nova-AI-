@@ -1,0 +1,227 @@
+"""Optional semantic and hybrid retrieval for NOVA RAG 2.0.
+
+The module has no mandatory ML dependency. Sentence Transformers is loaded lazily,
+so the existing lexical retrieval path remains usable when RAG 2.0 is disabled
+or its optional embedding dependency/model is unavailable.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Protocol, Sequence
+
+
+class TextEmbedder(Protocol):
+    """Small interface that also makes the index straightforward to unit-test."""
+
+    def encode(self, texts: Sequence[str]) -> Sequence[Sequence[float]]: ...
+
+
+class SentenceTransformerEmbedder:
+    """Lazy local sentence-transformers encoder; defaults to CPU inference."""
+
+    def __init__(self, model_name: str | None = None) -> None:
+        self.model_name = model_name or os.getenv(
+            "NOVA_RAG2_EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
+        )
+        self._model: Any = None
+
+    def encode(self, texts: Sequence[str]) -> Sequence[Sequence[float]]:
+        if self._model is None:
+            try:
+                from sentence_transformers import SentenceTransformer
+            except ImportError as exc:
+                raise RuntimeError(
+                    "RAG 2.0 embeddings require the optional 'sentence-transformers' package. "
+                    "Install nova_ai/requirements-rag2.txt or disable NOVA_RAG2_ENABLED."
+                ) from exc
+            device = os.getenv("NOVA_RAG2_DEVICE", "cpu")
+            self._model = SentenceTransformer(self.model_name, device=device)
+        vectors = self._model.encode(
+            list(texts),
+            normalize_embeddings=True,
+            convert_to_numpy=True,
+            show_progress_bar=False,
+            batch_size=int(os.getenv("NOVA_RAG2_BATCH_SIZE", "32")),
+        )
+        return vectors.tolist()
+
+
+def cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
+    if len(left) != len(right) or not left:
+        return 0.0
+    dot = sum(float(a) * float(b) for a, b in zip(left, right))
+    left_norm = math.sqrt(sum(float(a) ** 2 for a in left))
+    right_norm = math.sqrt(sum(float(b) ** 2 for b in right))
+    if not left_norm or not right_norm:
+        return 0.0
+    return dot / (left_norm * right_norm)
+
+
+class RAG2Index:
+    """Persistent per-user embedding index with hybrid lexical/semantic ranking.
+
+    Embeddings live in a separate table in the existing SQLite database. This
+    avoids changing or destructively migrating the legacy knowledge_chunks table.
+    """
+
+    def __init__(
+        self,
+        db_path: str | Path,
+        embedder: TextEmbedder | None = None,
+    ) -> None:
+        self.db_path = str(db_path)
+        self.embedder = embedder or SentenceTransformerEmbedder()
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS nova_rag2_embeddings (
+                    user_id TEXT NOT NULL,
+                    chunk_id TEXT NOT NULL,
+                    document_name TEXT NOT NULL,
+                    model_name TEXT NOT NULL,
+                    embedding_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (user_id, chunk_id)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_nova_rag2_user_doc "
+                "ON nova_rag2_embeddings(user_id, document_name)"
+            )
+
+    def index_chunks(
+        self, user_id: str, document_name: str, chunks: Sequence[dict[str, Any]]
+    ) -> int:
+        """Replace one user's semantic vectors for a document atomically."""
+        if not chunks:
+            with self._connect() as conn:
+                conn.execute(
+                    "DELETE FROM nova_rag2_embeddings WHERE user_id = ? AND document_name = ?",
+                    (user_id, document_name),
+                )
+            return 0
+
+        vectors = self.embedder.encode([str(chunk["content"]) for chunk in chunks])
+        if len(vectors) != len(chunks):
+            raise ValueError("Embedding model returned an unexpected number of vectors.")
+        model_name = getattr(
+            self.embedder, "model_name", self.embedder.__class__.__name__
+        )
+        now = datetime.now(timezone.utc).isoformat()
+        records = []
+        for chunk, vector in zip(chunks, vectors):
+            clean_vector = [float(value) for value in vector]
+            if not clean_vector or not all(math.isfinite(value) for value in clean_vector):
+                raise ValueError("Embedding vectors must contain finite numeric values.")
+            records.append(
+                (
+                    user_id,
+                    str(chunk["id"]),
+                    document_name,
+                    str(model_name),
+                    json.dumps(clean_vector, separators=(",", ":")),
+                    now,
+                )
+            )
+
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "DELETE FROM nova_rag2_embeddings WHERE user_id = ? AND document_name = ?",
+                (user_id, document_name),
+            )
+            conn.executemany(
+                """
+                INSERT INTO nova_rag2_embeddings
+                    (user_id, chunk_id, document_name, model_name, embedding_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                records,
+            )
+        return len(records)
+
+    def remove_document(self, user_id: str, document_name: str) -> int:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM nova_rag2_embeddings WHERE user_id = ? AND document_name = ?",
+                (user_id, document_name),
+            )
+            return cursor.rowcount
+
+    def search(
+        self,
+        user_id: str,
+        query: str,
+        chunks: Sequence[dict[str, Any]],
+        lexical_scores: dict[str, float],
+        top_k: int = 4,
+    ) -> list[dict[str, Any]]:
+        """Rank only caller-owned chunks using reciprocal-rank fusion."""
+        if not chunks or top_k <= 0:
+            return []
+        ids = [str(chunk["id"]) for chunk in chunks]
+        placeholders = ",".join("?" for _ in ids)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT chunk_id, embedding_json
+                FROM nova_rag2_embeddings
+                WHERE user_id = ? AND chunk_id IN ({placeholders})
+                """,
+                (user_id, *ids),
+            ).fetchall()
+
+        stored = {row["chunk_id"]: json.loads(row["embedding_json"]) for row in rows}
+        semantic_scores: dict[str, float] = {}
+        if stored:
+            query_vector = self.embedder.encode([query])[0]
+            for chunk_id, vector in stored.items():
+                semantic_scores[chunk_id] = cosine_similarity(query_vector, vector)
+
+        lexical_order = sorted(
+            lexical_scores, key=lambda key: lexical_scores[key], reverse=True
+        )
+        semantic_order = sorted(
+            semantic_scores, key=lambda key: semantic_scores[key], reverse=True
+        )
+        lexical_rank = {chunk_id: rank for rank, chunk_id in enumerate(lexical_order, 1)}
+        semantic_rank = {chunk_id: rank for rank, chunk_id in enumerate(semantic_order, 1)}
+
+        # RRF is scale-independent, so cosine and lexical scores need not share a range.
+        rrf_constant = 60
+        ranked: list[dict[str, Any]] = []
+        for chunk in chunks:
+            chunk_id = str(chunk["id"])
+            lex_rank = lexical_rank.get(chunk_id)
+            sem_rank = semantic_rank.get(chunk_id)
+            if not lex_rank and not sem_rank:
+                continue
+            fused = (
+                (0.45 / (rrf_constant + lex_rank) if lex_rank else 0.0)
+                + (0.55 / (rrf_constant + sem_rank) if sem_rank else 0.0)
+            )
+            ranked.append(
+                {
+                    **chunk,
+                    "lexical_score": round(lexical_scores.get(chunk_id, 0.0), 5),
+                    "semantic_score": round(semantic_scores.get(chunk_id, 0.0), 5),
+                    "score": round(fused, 6),
+                    "retrieval_mode": "hybrid" if sem_rank else "keyword_fallback",
+                }
+            )
+        ranked.sort(key=lambda item: item["score"], reverse=True)
+        return ranked[:top_k]
