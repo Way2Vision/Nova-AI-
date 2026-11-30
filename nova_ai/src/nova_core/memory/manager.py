@@ -65,6 +65,7 @@ class MemoryManager:
 
     def __init__(self, store: NovaStore) -> None:
         self.store = store
+        # RAG 2.0 is opt-in; deployments can roll back by unsetting this flag.
         self.rag2_enabled = os.getenv("NOVA_RAG2_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
         self.rag2: RAG2Index | None = RAG2Index(store.db_path) if self.rag2_enabled else None
 
