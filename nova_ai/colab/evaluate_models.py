@@ -52,7 +52,7 @@ def score_answer(item: dict, answer: str) -> dict:
     if kind == "contains":
         haystack = norm(answer)
         expected = item.get("expected", [])
-        passed = bool(expected) and all(norm(str(x)) in haystack for x in expected)
+        passed = bool(expected) and all(re.search(r"(?<![a-z0-9])" + re.escape(norm(str(x))) + r"(?![a-z0-9])", haystack) is not None for x in expected)
         return {"method": "required_text_presence", "eligible": True, "passed": passed,
                 "expected_fragments": expected}
     if kind == "json_keys":
