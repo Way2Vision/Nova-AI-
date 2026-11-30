@@ -119,3 +119,8 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
 The GitHub Actions workflow runs the web build/type-check and Python test suite on pushes and pull requests.
+
+
+## Google Colab GPU training
+
+For the first external-GPU instruction-tuning workflow, use the [Colab QLoRA guide](nova_ai/colab/README.md) and open [`NOVA_Colab_QLoRA.ipynb`](nova_ai/colab/NOVA_Colab_QLoRA.ipynb) in Google Colab. The starter uses Qwen2.5-1.5B-Instruct with 4-bit QLoRA and stores a candidate adapter plus a provenance/evaluation manifest. It does not publish to production. The current NOVA production inference loader expects NOVA-native immutable releases; Hugging Face PEFT adapter serving and the gated import/publish bridge are a subsequent integration task. Never manually point `production_checkpoint` at an adapter directory.
