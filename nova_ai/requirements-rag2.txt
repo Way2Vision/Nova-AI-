@@ -1,0 +1,4 @@
+# Optional RAG 2.0 semantic retrieval dependencies.
+# Install only when enabling local semantic embeddings; legacy retrieval has no
+# dependency on this file.
+sentence-transformers>=3.0.0,<6.0.0
