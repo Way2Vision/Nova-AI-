@@ -468,6 +468,40 @@ async function createServer() {
     }
   });
 
+  app.post('/api/models/import-peft-evaluation', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const data = await callNovaRpc('import_peft_evaluation_report', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+        candidate_dir: req.body?.candidate_dir ?? '',
+        results_dir: req.body?.results_dir ?? '',
+        model_label: req.body?.model_label ?? '',
+      });
+      res.status(201).json(data);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'PEFT evaluation import failed' });
+    }
+  });
+
+  app.post('/api/models/evaluations/:id/approve-peft', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const data = await callNovaRpc('approve_peft_evaluation_report', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+        report_id: req.params.id,
+        reviewed_question_ids: req.body?.reviewed_question_ids ?? [],
+        human_review_passed: req.body?.human_review_passed === true,
+        human_review_notes: req.body?.human_review_notes ?? '',
+        dataset_license_review_passed: req.body?.dataset_license_review_passed === true,
+        base_model_license_review_passed: req.body?.base_model_license_review_passed === true,
+        license_review_notes: req.body?.license_review_notes ?? '',
+      });
+      res.json(data);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'PEFT evaluation approval failed' });
+    }
+  });
+
   app.post('/api/models/register-peft-candidate', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       const candidateDir = String(req.body?.candidate_dir ?? '');
