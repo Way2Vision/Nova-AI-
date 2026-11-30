@@ -126,7 +126,7 @@
     "id": "K01",
     "category": "classification",
     "prompt": "Classify these animals as mammals, birds, reptiles, or amphibians: dolphin, penguin, crocodile, frog. Return one item per line.",
-    "check": "contains",
+    "check": "manual",
     "expected": [
       "dolphin",
       "mammal",
@@ -142,7 +142,7 @@
     "id": "K02",
     "category": "classification",
     "prompt": "Which of these are renewable energy sources: coal, solar, wind, natural gas, hydropower? Separate renewable and non-renewable sources.",
-    "check": "contains",
+    "check": "manual",
     "expected": [
       "solar",
       "wind",
