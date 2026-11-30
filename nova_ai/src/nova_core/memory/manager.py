@@ -1,4 +1,4 @@
-"""Short-term, long-term, and term-based knowledge retrieval manager."""
+"""Memory and knowledge retrieval manager with optional RAG 2.0 hybrid search."""
 
 from __future__ import annotations
 
