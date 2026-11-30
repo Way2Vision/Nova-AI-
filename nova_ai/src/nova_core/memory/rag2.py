@@ -76,6 +76,8 @@ class RAG2Index:
     ) -> None:
         self.db_path = str(db_path)
         self.embedder = embedder or SentenceTransformerEmbedder()
+        self._reranker: Any = None
+        self._reranker_loaded = False
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
@@ -217,7 +219,9 @@ class RAG2Index:
                 semantic_scores[chunk_id] = cosine_similarity(query_vector, vector)
 
         lexical_order = sorted(
-            lexical_scores, key=lambda key: lexical_scores[key], reverse=True
+            (key for key, score in lexical_scores.items() if score > 0.0),
+            key=lambda key: lexical_scores[key],
+            reverse=True,
         )
         semantic_order = sorted(
             semantic_scores, key=lambda key: semantic_scores[key], reverse=True
@@ -248,4 +252,30 @@ class RAG2Index:
                 }
             )
         ranked.sort(key=lambda item: item["score"], reverse=True)
+
+        # Optional cross-encoder reranking is disabled unless explicitly configured.
+        reranker_name = os.getenv("NOVA_RAG2_RERANKER_MODEL", "").strip()
+        if reranker_name and ranked:
+            try:
+                if not self._reranker_loaded:
+                    from sentence_transformers import CrossEncoder
+                    self._reranker = CrossEncoder(
+                        reranker_name,
+                        device=os.getenv("NOVA_RAG2_DEVICE", "cpu"),
+                    )
+                    self._reranker_loaded = True
+                candidate_pool = ranked[: max(top_k * 5, top_k)]
+                pairs = [(query, item["content"]) for item in candidate_pool]
+                scores = self._reranker.predict(pairs)
+                for item, score in zip(candidate_pool, scores):
+                    item["reranker_score"] = float(score)
+                candidate_pool.sort(
+                    key=lambda item: item.get("reranker_score", float("-inf")),
+                    reverse=True,
+                )
+                return candidate_pool[:top_k]
+            except ImportError as exc:
+                raise RuntimeError(
+                    "Cross-encoder reranking requires sentence-transformers."
+                ) from exc
         return ranked[:top_k]
