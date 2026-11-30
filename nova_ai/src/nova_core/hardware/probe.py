@@ -159,6 +159,24 @@ def assess_training_feasibility(
             "mixed_precision": "bf16",
         }
 
+    if not info["cuda_available"]:  # MPS also uses unified system memory
+        available_ram = float(info.get("ram_avail_gb", 0.0))
+        safe_ram_budget = max(0.5, available_ram * 0.70)
+        if est.total_training_vram_gib > safe_ram_budget:
+            feasible = False
+            warnings.append(
+                f"Estimated CPU training memory ({est.total_training_vram_gib:.2f} GiB) "
+                f"exceeds the safe budget ({safe_ram_budget:.2f} GiB) based on "
+                f"{available_ram:.2f} GiB currently available RAM."
+            )
+            recommended = {
+                "micro_batch_size": 1,
+                "grad_accum_steps": max(2, train_cfg.grad_accum_steps * 2),
+                "activation_checkpointing": True,
+                "mixed_precision": "fp32",
+                "reason": "Reduce model width/layers and sequence length or move training to a larger host.",
+            }
+
     return {
         "feasible": feasible,
         "total_params": params.total_params,

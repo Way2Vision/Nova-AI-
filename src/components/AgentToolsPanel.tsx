@@ -90,9 +90,9 @@ export function AgentToolsPanel({ token }: AgentToolsPanelProps) {
         <div className="flex items-center gap-2">
           <Bot className="w-5 h-5 text-blue-600" />
           <div>
-            <h1 className="text-lg font-bold">Autonomous Multi-Step AI Agent Engine</h1>
+            <h1 className="text-lg font-bold">Rule-Based Multi-Step Task Runner</h1>
             <p className="text-xs text-slate-500">
-              Plans subtasks, selects internal tools, verifies execution results, and pauses for approval on destructive operations.
+              Uses a deterministic planner to select internal tools, checks execution results, and pauses for separate approval before destructive operations.
             </p>
           </div>
         </div>

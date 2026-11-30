@@ -46,8 +46,8 @@ export function ArchitectureView({
             <p className="text-base text-slate-600 leading-relaxed max-w-2xl">
               NOVA AI separates model ownership from external commercial LLM APIs. Every layer—from
               the byte-level BPE tokenizer and causal Transformer weights to the agent tool
-              registry, PostgreSQL + pgvector memory, and sandboxed code runner—is engineered as
-              an auditable, modular subsystem.
+              registry, SQLite-backed account memory, source-indexed retrieval, and local tool
+              runner—is engineered as an auditable, modular subsystem.
             </p>
           </div>
 

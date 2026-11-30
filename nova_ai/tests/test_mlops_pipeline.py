@@ -103,7 +103,7 @@ class TestMLOpsPipeline(unittest.TestCase):
                     ]
                 }
             ).encode("utf-8")
-            with patch("nova_core.data.registry.urllib_request.urlopen", return_value=_FakeHTTPResponse(hf_payload)):
+            with patch("nova_core.data.registry.safe_urlopen", return_value=_FakeHTTPResponse(hf_payload)):
                 hf_rec = reg.ingest_from_permitted_url(
                     dataset_id="hf_alpaca_sample",
                     name="HF Alpaca Sample",
@@ -146,6 +146,18 @@ class TestMLOpsPipeline(unittest.TestCase):
 
         small_check = assess_training_feasibility(small_cfg, t_cfg, hw=cpu_hw)
         self.assertTrue(small_check["feasible"])
+
+        # CPU PyTorch is installed on Render, but it does not make RAM unlimited.
+        constrained_cpu_hw = {
+            **hw,
+            "torch_installed": True,
+            "cuda_available": False,
+            "mps_available": False,
+            "ram_avail_gb": 1.0,
+        }
+        large_cpu_check = assess_training_feasibility(big_cfg, t_cfg, hw=constrained_cpu_hw)
+        self.assertFalse(large_cpu_check["feasible"])
+        self.assertTrue(any("CPU training memory" in warning for warning in large_cpu_check["warnings"]))
 
     def test_sft_lora_and_consented_preference_tuning(self) -> None:
         cfg = ModelConfig(
@@ -436,7 +448,11 @@ class TestMLOpsPipeline(unittest.TestCase):
                         force_eval=False,
                     )
 
-            # Continuous scheduler maintenance cycle runs cleanly
+            # Continuous scheduler maintenance cycle runs cleanly from an explicitly selected base model.
+            store.update_system_settings({
+                "active_checkpoint": s_a["latest_checkpoint"],
+                "active_tokenizer": str(tok_a),
+            })
             store.create_scheduled_task(user["id"], "Daily Cycle", "daily", "continuous_learning_cycle", {})
             store.add_feedback(
                 user_id=user["id"],

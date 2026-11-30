@@ -15,13 +15,13 @@
 | **Pure-Python Neural Backend** | Completed | `src/nova_core/model/pure_transformer.py` (exact analytical backpropagation verified against finite-difference numerical gradients, `AdamW`, cosine LR, gradient clipping, `.nvckpt.json` checkpointing, streaming autoregressive inference) |
 | **Training Pipeline & Engine** | Completed | `src/nova_core/train/engine.py`, `src/nova_core/data/{pipeline,starter_corpus}.py` (deterministic train/val split, batching, gradient accumulation, validation perplexity, pause/stop/resume) |
 | **Model Provider Abstraction** | Completed | `src/nova_core/inference/provider.py` (`LocalPureProvider`, `LocalPyTorchProvider`, `RemoteCloudProvider`) |
-| **Persistence & Auth** | Completed | `src/nova_core/db/schema.sql` (PostgreSQL + `pgvector`), `src/nova_core/db/store.py` (parameterized SQLite mirror, `scrypt` per-user salted hashing, RBAC, audit logs) |
+| **Persistence & Auth** | Implemented with SQLite | `src/nova_core/db/store.py` (parameterized SQLite/WAL, `scrypt` per-user salted hashing, RBAC, audit logs). PostgreSQL/`pgvector` schema is deployment groundwork and is not the active runtime store. |
 | **3-Tier Memory & Knowledge RAG** | Completed | `src/nova_core/memory/manager.py` (short-term context window builder, approved long-term memory with secret/token rejection, chunked TF-cosine document indexing & citation retrieval) |
-| **14 Internal Tools & Isolated Sandboxes** | Completed | `src/nova_core/tools/registry.py` (`python_exec` via `python3 -I`, `javascript_exec` via `node`, confined `file_ops`, `project_gen`, `doc_gen`, `spreadsheet_gen`, `pdf_process`, `db_query`, `data_analyze`, `math_eval`, `web_research` with SSRF protection, `memory_tool`, `task_scheduler`, `multimodal_media`) |
-| **Autonomous Multi-Step Agent** | Completed | `src/nova_core/agent/orchestrator.py` (planning, step logging, failure handling, explicit `waiting_approval` safety gate for destructive actions) |
-| **Backend Servers** | Completed | `/server.ts` (Express on port 3000 with HMAC-SHA256 Bearer tokens, rate limits, SSE streaming chat, training workers) + `src/nova_core/api/app.py` (standalone FastAPI Docker/Uvicorn backend) |
-| **Full-Stack Web UI** | Completed | `/src/App.tsx` + `/src/components/*` (Auth, Streaming AI Chat + Markdown + Edit/Regenerate, Training Studio with live loss charts, Models & Checkpoints, Coding Studio + Sandbox, Agent & Tools, Memory & Knowledge Base, Research & Media, Settings & Admin, Architecture/Hardware/Repo views, Dark/Light theme) |
-| **Container & Cloud Packaging** | Completed | `Dockerfile`, `Dockerfile.gpu`, `docker-compose.yml`, `Makefile`, `requirements.txt`, `pyproject.toml` |
+| **14 Internal Tools & Restricted Execution** | Implemented with production limits | `src/nova_core/tools/registry.py` (confined per-user workspaces, `file_ops`, `project_gen`, `doc_gen`, `spreadsheet_gen`, `pdf_process`, `db_query`, `data_analyze`, `math_eval`, SSRF-protected `web_research`, `memory_tool`, `task_scheduler`, procedural `multimodal_media`). Python/JavaScript run as local subprocesses, not OS sandboxes, and are disabled in production by default. |
+| **Multi-Step Task Runner** | Implemented, rule-based planner | `src/nova_core/agent/orchestrator.py` (deterministic planning, step logging, failure handling, separate `waiting_approval` gate for destructive actions). Model-generated autonomous reasoning/tool selection is not implemented yet. |
+| **Backend Servers** | Implemented | `/server.ts` (Express honors `PORT`, HMAC-SHA256 Bearer tokens, rate limits, SSE chat, Python workers and due-task runner) + `src/nova_core/api/app.py` (standalone FastAPI backend) |
+| **Full-Stack Web UI** | Implemented | `/src/App.tsx` + `/src/components/*` (Auth, streaming chat, Training Studio, Models & Checkpoints, local development code runner, rule-based task runner, term-based Memory & Knowledge search, research/media tools, Settings/Admin, Architecture/Hardware views, Dark/Light theme) |
+| **Container & Cloud Packaging** | Implemented for CPU serving | Root `Dockerfile`, `render.yaml`, `.dockerignore`; separate `nova_ai/Dockerfile` and compose groundwork. GPU training still requires a separate GPU host. |
 
 ---
 
@@ -34,5 +34,24 @@
 
 ## 3. Acceptance Verification Checklist
 
-- [x] **Unit & Integration Test Suite** (`20/20` tests in `nova_ai/tests/`): Config validation, hardware estimator, seeding/diagnostics, BPE UTF-8 round-trip, finite-difference gradient check, checkpoint save/resume, inference provider, sandbox confinement, SSRF blocking, secret rejection, and agent destructive approval gate.
-- [x] **End-to-End Live Web Server & API Verification** (Port 3000 Express + React frontend compilation & `tsc --noEmit` lint, 401 auth enforcement, admin register/login, background `nova-pico-local` training job with real loss reduction `6.2504 -> 5.9616`, streaming chat from trained checkpoint + clean regenerate, isolated Python & Node.js sandboxes + path confinement, memory secret rejection + RAG search, agent destructive approval gate, and admin audit trail).
+- [x] **Unit & Integration Test Suite**: CI runs the Python unittest suite, including config validation, hardware estimation, tokenizer round-trips, training/checkpoint recovery, LoRA/DPO, evaluation, SSRF, dataset provenance, scheduler, per-user workspace isolation, admin bootstrap, and approval-gate regressions. See the latest GitHub Actions run for the authoritative count and result.
+- [x] **End-to-End Live Web Server & API Verification** (Port 3000 Express + React frontend compilation & `tsc --noEmit` lint, 401 auth enforcement, admin register/login, background `nova-pico-local` training job with real loss reduction `6.2504 -> 5.9616`, streaming chat from trained checkpoint + clean regenerate, local development subprocess execution + per-user workspace path confinement, memory secret rejection + RAG search, agent destructive approval gate, and admin audit trail).
+
+
+## 4. Production Audit Corrections (2026-11-29)
+
+- Added redirect-by-redirect public-IP validation for web and dataset fetching, exact dataset license identifiers, and a remote record cap.
+- Added per-account workspaces, scoped artifact downloads, training-job ownership checks, admin-only shared-model activation/promotion/rollback and feedback tuning, and production admin bootstrap by configured email.
+- Removed the request-level agent auto-approval bypass. Destructive agent actions require a separate approval action.
+- Added automatic due-source refresh and hourly/daily/weekly task execution from the Express service.
+- Pinned validated DNS addresses at the actual outbound socket connection to reduce DNS-rebinding SSRF risk; added a regression test.
+- Revalidate account existence and current role on each authenticated Express request.
+- Use atomic SQLite scheduled-task claims to prevent duplicate runs across multiple web-service replicas.
+- Enforce hardware-feasibility and available-RAM checks server-side before creating training jobs; cap production training steps and active job concurrency.
+- Enforce uploader ownership for custom dataset catalog visibility, preview, overwrite, deletion, pretraining, and SFT; persist dataset provenance in run manifests and block private-corpus candidates from shared promotion.
+- Confine SFT base checkpoints/tokenizers/output paths to managed model runs; direct checkpoint activation is disabled in production in favor of evaluation-gated promotion.
+- Render defaults to one active training job and a 5,000-step limit; adjust only after provisioning suitable training compute.
+- CI now builds the production Docker image and smoke-tests its HTTP health endpoint.
+- Removed the unused Gemini SDK dependency and stale Gemini API-key configuration.
+- Added a root README, Render Blueprint, combined Node/Python CPU-serving Dockerfile, and GitHub Actions checks.
+- Important limits: SQLite is the active store; retrieval uses term-frequency cosine features, not learned embeddings; the planner is rule-based; image/audio artifacts are procedural; large-scale GPU training and an OS-level code-execution sandbox remain separate work.

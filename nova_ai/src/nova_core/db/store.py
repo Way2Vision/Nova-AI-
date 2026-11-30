@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 import secrets
 import sqlite3
@@ -291,7 +292,23 @@ class NovaStore:
         if "@" not in clean_email or len(clean_email) < 5:
             raise ValueError("Valid email address is required.")
         pw_hash = hash_password(password)
-        assigned_role = role if role in {"admin", "user"} else ("user" if self.has_any_user() else "admin")
+        if role in {"admin", "user"}:
+            assigned_role = role
+        else:
+            production = any(os.environ.get(name, "").lower() == "production" for name in ("NODE_ENV", "NOVA_ENV"))
+            if production:
+                bootstrap_email = os.environ.get("NOVA_BOOTSTRAP_ADMIN_EMAIL", "").strip().lower()
+                with self._connect() as conn:
+                    admin_exists = conn.execute(
+                        "SELECT 1 FROM users WHERE role = 'admin' LIMIT 1"
+                    ).fetchone() is not None
+                assigned_role = (
+                    "admin"
+                    if bootstrap_email and clean_email == bootstrap_email and not admin_exists
+                    else "user"
+                )
+            else:
+                assigned_role = "user" if self.has_any_user() else "admin"
         uid = str(uuid.uuid4())
         now = _utc_now()
         with self._connect() as conn:
@@ -505,10 +522,30 @@ class NovaStore:
         backend: str,
         config: dict[str, Any],
         max_steps: int,
+        max_active_jobs: int | None = None,
+        max_active_per_user: int = 1,
     ) -> dict[str, Any]:
         jid = str(uuid.uuid4())
         now = _utc_now()
         with self._connect() as conn:
+            if max_active_jobs is not None:
+                if max_active_jobs < 1 or max_active_per_user < 1:
+                    raise ValueError("Training concurrency limits must be positive integers.")
+                conn.execute("BEGIN IMMEDIATE")
+                active_statuses = ("pending", "running", "paused")
+                placeholders = ",".join("?" for _ in active_statuses)
+                active_global = int(conn.execute(
+                    f"SELECT COUNT(*) FROM training_jobs WHERE status IN ({placeholders})",
+                    active_statuses,
+                ).fetchone()[0])
+                active_user = int(conn.execute(
+                    f"SELECT COUNT(*) FROM training_jobs WHERE user_id = ? AND status IN ({placeholders})",
+                    (user_id, *active_statuses),
+                ).fetchone()[0])
+                if active_user >= max_active_per_user:
+                    raise ValueError("You already have the maximum number of active training jobs.")
+                if active_global >= max_active_jobs:
+                    raise ValueError("NOVA has reached its active training-job capacity. Try again later.")
             conn.execute(
                 """
                 INSERT INTO training_jobs (
@@ -786,6 +823,10 @@ class NovaStore:
         tool_name: str,
         tool_args: dict[str, Any],
     ) -> dict[str, Any]:
+        if interval_label not in {"hourly", "daily", "weekly"}:
+            raise ValueError("Schedule interval must be hourly, daily, or weekly.")
+        if not tool_name.strip():
+            raise ValueError("Scheduled tool name is required.")
         sid = str(uuid.uuid4())
         now = _utc_now()
         with self._connect() as conn:
@@ -1105,12 +1146,23 @@ class NovaStore:
             row = conn.execute("SELECT * FROM evaluation_reports WHERE id = ?", (eid,)).fetchone()
         return self._decode_eval_row(dict(row))  # type: ignore[arg-type]
 
-    def list_evaluation_reports(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list_evaluation_reports(
+        self,
+        limit: int = 50,
+        user_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        safe_limit = min(max(int(limit), 1), 200)
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM evaluation_reports ORDER BY created_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
+            if user_id is None:
+                rows = conn.execute(
+                    "SELECT * FROM evaluation_reports ORDER BY created_at DESC LIMIT ?",
+                    (safe_limit,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM evaluation_reports WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (user_id, safe_limit),
+                ).fetchall()
         return [self._decode_eval_row(dict(r)) for r in rows]
 
     def get_evaluation_report(self, report_id: str) -> dict[str, Any] | None:
@@ -1263,6 +1315,45 @@ class NovaStore:
             }
         )
         return item
+
+    def claim_scheduled_task_run(
+        self,
+        task_id: str,
+        interval_seconds: float,
+        now: datetime | None = None,
+    ) -> bool:
+        """Atomically claim a due task so multiple app replicas cannot execute it twice."""
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        current = current.astimezone(timezone.utc)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT enabled, last_run_at FROM scheduled_tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            if not row or not bool(row["enabled"]):
+                conn.rollback()
+                return False
+            last_run_raw = row["last_run_at"]
+            if last_run_raw:
+                try:
+                    last_run = datetime.fromisoformat(str(last_run_raw))
+                    if last_run.tzinfo is None:
+                        last_run = last_run.replace(tzinfo=timezone.utc)
+                    if current - last_run.astimezone(timezone.utc) < timedelta(seconds=max(0.0, interval_seconds)):
+                        conn.rollback()
+                        return False
+                except (TypeError, ValueError):
+                    # Invalid timestamps are treated as due to allow recovery.
+                    pass
+            conn.execute(
+                "UPDATE scheduled_tasks SET last_run_at = ? WHERE id = ?",
+                (current.isoformat(), task_id),
+            )
+            conn.commit()
+            return True
 
     def mark_scheduled_task_run(self, task_id: str) -> None:
         with self._connect() as conn:

@@ -65,7 +65,7 @@ export function ModelsPanel({
           <div>
             <h1 className="text-lg font-bold">Trained NOVA Model Checkpoints</h1>
             <p className="text-xs text-slate-500">
-              Switch the active checkpoint used by the Chat and FastAPI inference endpoints.
+              Inspect candidate checkpoints. End-user chat uses only the separately published production release.
             </p>
           </div>
         </div>
@@ -84,7 +84,7 @@ export function ModelsPanel({
               {checkpoints.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-8 text-center text-slate-500">
-                    No trained checkpoints available yet. Train a model in the Training section.
+                    No candidate checkpoints available yet. Start a run in Training Studio.
                   </td>
                 </tr>
               ) : (

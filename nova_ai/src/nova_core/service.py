@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 from pathlib import Path
 import sys
 from typing import Any
@@ -14,7 +16,7 @@ from nova_core.data.starter_corpus import STARTER_DATASETS, get_dataset_texts
 from nova_core.db.store import NovaStore
 from nova_core.inference.provider import GenerationParams, load_provider_from_checkpoint
 from nova_core.memory.manager import MemoryManager
-from nova_core.tools.registry import ToolRegistry
+from nova_core.tools.registry import ToolRegistry, user_workspace_path
 from nova_core.train.engine import TrainingEngine
 
 
@@ -31,6 +33,28 @@ def _paths(repo_root: str | None = None) -> tuple[Path, Path, NovaStore, MemoryM
 
 def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = None) -> dict[str, Any]:
     root, artifacts, store, memory, tools, agent = _paths(repo_root)
+    user_id = str(payload.get("user_id") or "")
+    role = str(payload.get("role") or "")
+    if user_id:
+        tools = ToolRegistry(user_workspace_path(artifacts / "workspace", user_id), store, memory)
+        agent = AgentOrchestrator(store, tools, memory)
+
+    def require_admin() -> None:
+        if role != "admin":
+            raise ValueError("Admin role required for this operation.")
+
+    def resolve_checkpoint_path(raw_path: str) -> Path:
+        candidate = Path(raw_path).expanduser().resolve()
+        runs_root = (artifacts / "runs").resolve()
+        try:
+            candidate.relative_to(runs_root)
+        except ValueError as exc:
+            raise ValueError("Checkpoint must be inside NOVA's managed artifacts/runs directory.") from exc
+        if not candidate.is_file():
+            raise ValueError("Checkpoint file does not exist.")
+        if not (candidate.name.endswith(".nvckpt.json") or candidate.suffix == ".pt"):
+            raise ValueError("Unsupported checkpoint format.")
+        return candidate
 
     # --- Auth & Users ---
     if action == "auth_status":
@@ -114,6 +138,45 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
 
     # --- Models & Checkpoints ---
     if action == "list_models":
+        if role != "admin":
+            published_ckpt, published_tok = _resolve_published_checkpoint(artifacts, store)
+            production_version = next(
+                (item for item in store.list_model_versions() if item.get("status") == "production"),
+                None,
+            )
+            public_checkpoints = []
+            if published_ckpt:
+                run_dir = Path(published_ckpt).parent.parent
+                manifest_file = run_dir / "run_manifest.json"
+                manifest: dict[str, Any] = {}
+                if manifest_file.is_file():
+                    try:
+                        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+                    except Exception:
+                        manifest = {}
+                public_checkpoints.append({
+                    "path": published_ckpt,
+                    "tokenizer_path": published_tok,
+                    "job_id": run_dir.name,
+                    "model_name": str((production_version or {}).get("model_name") or manifest.get("model_name") or "NOVA AI"),
+                    "step": int((production_version or {}).get("step") or manifest.get("steps_completed", 0)),
+                    "latest_loss": (production_version or {}).get("train_loss", manifest.get("latest_loss")),
+                    "size_kb": round(Path(published_ckpt).stat().st_size / 1024.0, 1),
+                    "status": "production",
+                })
+            return {
+                "configs": [],
+                "checkpoints": public_checkpoints,
+                "datasets": {},
+                "dataset_catalog": [],
+                "versions": [production_version] if production_version else [],
+                "settings": {
+                    "production_checkpoint": published_ckpt,
+                    "active_checkpoint": published_ckpt,
+                    "active_tokenizer": published_tok,
+                },
+            }
+
         model_configs = []
         for p in sorted((root / "configs" / "model").glob("*.json")):
             cfg = load_model_config(p)
@@ -187,18 +250,34 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         }
 
     if action == "select_checkpoint":
-        ckpt_path = str(payload.get("checkpoint_path", ""))
-        tok_path = str(payload.get("tokenizer_path", ""))
-        if ckpt_path and not Path(ckpt_path).exists():
-            raise ValueError(f"Checkpoint file not found: {ckpt_path}")
+        require_admin()
+        if any(os.environ.get(name, "").lower() == "production" for name in ("NODE_ENV", "NOVA_ENV")):
+            raise ValueError("Direct checkpoint selection is disabled in production. Run evaluation and use the gated promotion action.")
+        ckpt = resolve_checkpoint_path(str(payload.get("checkpoint_path", "")))
+        run_dir = ckpt.parent.parent.resolve()
+        tok_raw = str(payload.get("tokenizer_path", "")).strip()
+        tok_path = ""
+        if tok_raw:
+            tok = Path(tok_raw).expanduser().resolve()
+            try:
+                tok.relative_to(run_dir)
+            except ValueError as exc:
+                raise ValueError("Tokenizer must be inside the checkpoint's run directory.") from exc
+            if not tok.is_file() or tok.name != "tokenizer.json":
+                raise ValueError("Tokenizer file is missing or invalid.")
+            tok_path = str(tok)
+        else:
+            default_tok = run_dir / "tokenizer.json"
+            tok_path = str(default_tok) if default_tok.is_file() else ""
         settings = store.update_system_settings(
-            {"active_checkpoint": ckpt_path, "active_tokenizer": tok_path}
+            {"active_checkpoint": str(ckpt), "active_tokenizer": tok_path}
         )
         return {"settings": settings}
 
     # --- Training Jobs ---
     if action == "list_training_jobs":
-        jobs = store.list_training_jobs(payload.get("user_id"))
+        require_admin()
+        jobs = store.list_training_jobs()
         seen_ids = {j["id"] for j in jobs}
         runs_dir = artifacts / "runs"
         if runs_dir.exists():
@@ -234,6 +313,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"jobs": jobs}
 
     if action == "get_training_job":
+        require_admin()
         job = store.get_training_job(payload["job_id"])
         if not job:
             manifest_file = artifacts / "runs" / payload["job_id"] / "run_manifest.json"
@@ -269,25 +349,62 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
                 }
         if not job:
             raise ValueError("Training job not found.")
+        if job.get("user_id") not in {user_id, "curriculum"} and role != "admin":
+            raise ValueError("Forbidden: this training job belongs to another user.")
         return {"job": job}
 
     if action == "create_training_job":
+        require_admin()
+        dataset_id = str(payload.get("dataset_id", "nova_core_foundations"))
+        if dataset_id not in STARTER_DATASETS:
+            dataset_record = store.get_dataset_record(dataset_id)
+            if not dataset_record or not dataset_record.get("training_eligible"):
+                raise ValueError("Dataset is missing, not approved for training, or unavailable.")
+            dataset_owner = dataset_record.get("created_by")
+            dataset_owner_id = dataset_owner
+            if dataset_owner and dataset_owner != user_id:
+                raise ValueError("Only the dataset owner may use this custom dataset for training.")
+            if not dataset_owner and role != "admin":
+                raise ValueError("Only an administrator may use system-owned custom datasets.")
         m_cfg = ModelConfig(**payload["model_config"])
         t_cfg = TrainConfig(**payload["train_config"])
         t_cfg.validate_against_model(m_cfg)
+        backend = str(payload.get("backend", "auto"))
+        if backend not in {"auto", "torch", "pure"}:
+            raise ValueError("Training backend must be one of: auto, torch, pure.")
+        from nova_core.hardware.probe import assess_training_feasibility
+
+        feasibility = assess_training_feasibility(m_cfg, t_cfg)
+        if not feasibility["feasible"]:
+            details = "; ".join(feasibility.get("warnings", []))
+            raise ValueError(
+                "Training job rejected because it exceeds detected hardware capacity. "
+                + details
+            )
+        max_steps = int(os.environ.get("NOVA_MAX_TRAINING_STEPS", "10000"))
+        if t_cfg.max_steps > max_steps:
+            raise ValueError(
+                f"Training request exceeds NOVA_MAX_TRAINING_STEPS ({max_steps:,})."
+            )
         job = store.create_training_job(
             user_id=payload["user_id"],
             run_name=t_cfg.run_name,
             model_name=m_cfg.model_name,
-            dataset_id=payload.get("dataset_id", "nova_core_foundations"),
-            backend=payload.get("backend", "auto"),
+            dataset_id=dataset_id,
+            backend=backend,
             config={"model": m_cfg.to_dict(), "train": t_cfg.to_dict()},
             max_steps=t_cfg.max_steps,
+            max_active_jobs=(
+                int(os.environ.get("NOVA_MAX_ACTIVE_TRAINING_JOBS", "1"))
+                if any(os.environ.get(name, "").lower() == "production" for name in ("NODE_ENV", "NOVA_ENV"))
+                else None
+            ),
         )
         store.log_audit(payload["user_id"], "train:create", job["id"], "ok", {"model": m_cfg.model_name})
         return {"job": job}
 
     if action == "control_training_job":
+        require_admin()
         job_id = payload["job_id"]
         signal = payload["signal"]  # paused | stopped | running
         job = store.get_training_job(job_id)
@@ -359,6 +476,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"hardware": probe_hardware(root)}
 
     if action == "check_training_feasibility":
+        require_admin()
         from nova_core.hardware.probe import assess_training_feasibility
 
         m_cfg = ModelConfig(**payload["model_config"])
@@ -366,11 +484,21 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return assess_training_feasibility(m_cfg, t_cfg)
 
     if action == "list_dataset_catalog":
+        require_admin()
         from nova_core.data.registry import DatasetRegistry
 
-        return {"datasets": DatasetRegistry(root, store).list_datasets()}
+        datasets = DatasetRegistry(root, store).list_datasets()
+        if role == "admin":
+            return {"datasets": datasets}
+        return {
+            "datasets": [
+                item for item in datasets
+                if not item.get("created_by") or item.get("created_by") == user_id
+            ]
+        }
 
     if action == "ingest_dataset_texts":
+        require_admin()
         from nova_core.data.registry import DatasetRegistry
 
         raw_texts = payload.get("texts")
@@ -405,6 +533,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"dataset": rec}
 
     if action == "ingest_dataset_url":
+        require_admin()
         from nova_core.data.registry import DatasetRegistry
 
         rec = DatasetRegistry(root, store).ingest_from_permitted_url(
@@ -418,33 +547,88 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"dataset": rec}
 
     if action == "preview_dataset":
+        require_admin()
         from nova_core.data.registry import DatasetRegistry
 
+        record = store.get_dataset_record(payload["dataset_id"])
+        if not record:
+            raise ValueError("Dataset not found.")
+        owner_id = record.get("created_by")
+        if owner_id and owner_id != user_id and role != "admin":
+            raise ValueError("You do not have permission to preview this dataset.")
         return DatasetRegistry(root, store).preview_dataset(
             payload["dataset_id"], limit=int(payload.get("limit", 12))
         )
 
     if action == "delete_dataset":
+        require_admin()
         from nova_core.data.registry import DatasetRegistry
 
         ok = DatasetRegistry(root, store).delete_custom_dataset(
-            payload["dataset_id"], user_id=payload.get("user_id")
+            payload["dataset_id"],
+            user_id=payload.get("user_id"),
+            role=payload.get("role", "user"),
         )
         return {"deleted": ok}
 
     if action == "run_sft_finetune":
+        require_admin()
         from nova_core.train.finetune import run_sft_finetune
 
-        base_ckpt = str(payload.get("base_checkpoint") or _resolve_active_checkpoint(artifacts, store)[0])
-        if not base_ckpt or not Path(base_ckpt).exists():
+        dataset_id = str(payload.get("dataset_id", "nova_chatgpt_omni_curriculum"))
+        dataset_owner_id = None
+        if dataset_id not in STARTER_DATASETS:
+            dataset_record = store.get_dataset_record(dataset_id)
+            if not dataset_record or not dataset_record.get("training_eligible"):
+                raise ValueError("Dataset is missing, not approved for training, or unavailable.")
+            dataset_owner = dataset_record.get("created_by")
+            if dataset_owner and dataset_owner != user_id:
+                raise ValueError("Only the dataset owner may use this custom dataset for fine-tuning.")
+            if not dataset_owner and role != "admin":
+                raise ValueError("Only an administrator may use system-owned custom datasets.")
+
+        base_ckpt_raw = str(payload.get("base_checkpoint") or _resolve_active_checkpoint(artifacts, store)[0])
+        if not base_ckpt_raw:
             raise ValueError("No valid base checkpoint found for fine-tuning.")
-        tok_p = str(payload.get("tokenizer_path") or (Path(base_ckpt).parent.parent / "tokenizer.json"))
-        run_id = payload.get("run_name") or f"sft_{int(__import__('time').time())}"
-        out_dir = artifacts / "runs" / run_id
+        base_ckpt_path = resolve_checkpoint_path(base_ckpt_raw)
+        active_checkpoint = str(store.get_system_settings().get("active_checkpoint") or "")
+        owned_checkpoints = {
+            str(Path(job.get("checkpoint_path", "")).resolve())
+            for job in store.list_training_jobs(user_id)
+            if job.get("checkpoint_path")
+        }
+        if (
+            str(base_ckpt_path) != (str(Path(active_checkpoint).resolve()) if active_checkpoint else "")
+            and str(base_ckpt_path) not in owned_checkpoints
+            and role != "admin"
+        ):
+            raise ValueError("You may only fine-tune your own checkpoint or the active shared model.")
+
+        run_dir = base_ckpt_path.parent.parent.resolve()
+        tok_raw = str(payload.get("tokenizer_path") or (run_dir / "tokenizer.json"))
+        tok_path = Path(tok_raw).expanduser().resolve()
+        try:
+            tok_path.relative_to(run_dir)
+        except ValueError as exc:
+            raise ValueError("Tokenizer must be inside the selected checkpoint's model run directory.") from exc
+        if not tok_path.is_file():
+            raise ValueError("Tokenizer file does not exist.")
+
+        run_id = str(payload.get("run_name") or f"sft_{int(__import__('time').time())}")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", run_id):
+            raise ValueError("Fine-tuning run name must be 1-64 letters, digits, underscores, or hyphens.")
+        runs_root = (artifacts / "runs").resolve()
+        out_dir = (runs_root / run_id).resolve()
+        try:
+            out_dir.relative_to(runs_root)
+        except ValueError as exc:
+            raise ValueError("Fine-tuning output path must stay inside managed model runs.") from exc
+        if out_dir.exists():
+            raise ValueError("A model run with this name already exists.")
         summary = run_sft_finetune(
-            base_checkpoint=base_ckpt,
-            tokenizer_path=tok_p,
-            dataset_id=payload.get("dataset_id", "nova_chatgpt_omni_curriculum"),
+            base_checkpoint=str(base_ckpt_path),
+            tokenizer_path=str(tok_path),
+            dataset_id=dataset_id,
             output_dir=out_dir,
             steps=min(max(int(payload.get("steps", 6)), 1), 100),
             learning_rate=float(payload.get("learning_rate", 0.003)),
@@ -455,7 +639,10 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
             "run_id": run_id,
             "model_name": f"{summary['model_name']}-sft",
             "stage": "SFT",
-            "dataset_id": payload.get("dataset_id", "nova_chatgpt_omni_curriculum"),
+            "dataset_id": dataset_id,
+            "created_by": user_id,
+            "dataset_owner_id": dataset_owner_id,
+            "training_eligible": True,
             "steps_completed": summary["cumulative_step"],
             "latest_loss": summary["latest_loss"],
             "latest_val_loss": summary["latest_val_loss"],
@@ -497,6 +684,8 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"feedback": store.list_feedback(user_id=payload.get("user_id"))}
 
     if action == "run_feedback_tuning":
+        require_admin()
+        require_admin()
         from nova_core.train.finetune import run_preference_tuning
 
         base_ckpt, base_tok = _resolve_active_checkpoint(artifacts, store)
@@ -541,14 +730,16 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return KnowledgeAcquisitionEngine(store, memory).refresh_due_sources(payload["user_id"])
 
     if action == "run_evaluation":
+        require_admin()
         from nova_core.eval.evaluator import run_evaluation
 
         ckpt_path = str(payload.get("checkpoint_path") or _resolve_active_checkpoint(artifacts, store)[0])
         if not ckpt_path:
             raise ValueError("No checkpoint specified or active for evaluation.")
+        safe_ckpt = resolve_checkpoint_path(ckpt_path)
         rep = run_evaluation(
             store=store,
-            checkpoint_path=ckpt_path,
+            checkpoint_path=safe_ckpt,
             tokenizer_path=payload.get("tokenizer_path"),
             user_id=payload.get("user_id"),
             artifacts_dir=artifacts,
@@ -556,24 +747,32 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"report": rep}
 
     if action == "list_evaluations":
+        require_admin()
         from nova_core.ops.scheduler import sync_model_versions_from_disk
 
         sync_model_versions_from_disk(artifacts, store)
+        require_admin_if_needed = role == "admin"
         return {
-            "reports": store.list_evaluation_reports(limit=30),
+            "reports": store.list_evaluation_reports(limit=30, user_id=None if require_admin_if_needed else user_id),
             "versions": store.list_model_versions(),
         }
 
     if action == "compare_evaluations":
+        require_admin()
         from nova_core.eval.evaluator import compare_evaluation_reports
 
         rep_a = store.get_evaluation_report(payload["baseline_report_id"])
         rep_b = store.get_evaluation_report(payload["candidate_report_id"])
         if not rep_a or not rep_b:
             raise ValueError("Both baseline and candidate evaluation reports are required.")
+        if role != "admin" and (
+            rep_a.get("user_id") != user_id or rep_b.get("user_id") != user_id
+        ):
+            raise ValueError("Forbidden: evaluation reports belong to another user.")
         return {"comparison": compare_evaluation_reports(rep_a, rep_b)}
 
     if action == "promote_model_version":
+        require_admin()
         from nova_core.ops.scheduler import promote_with_gate
 
         return promote_with_gate(
@@ -585,6 +784,7 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         )
 
     if action == "rollback_model_version":
+        require_admin()
         rolled = store.rollback_production_model()
         store.log_audit(payload["user_id"], "model:rollback", rolled["checkpoint_path"], "ok", {})
         return {"production": rolled}
@@ -593,16 +793,20 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         return {"tasks": store.list_scheduled_tasks(payload["user_id"])}
 
     if action == "create_scheduled_task":
+        scheduled_tool = str(payload.get("tool_name", "continuous_learning_cycle"))
+        if scheduled_tool == "continuous_learning_cycle":
+            require_admin()
         task = store.create_scheduled_task(
             user_id=payload["user_id"],
             name=payload.get("name", "Daily Knowledge & Eval Cycle"),
             interval_label=payload.get("interval", "daily"),
-            tool_name=payload.get("tool_name", "continuous_learning_cycle"),
+            tool_name=scheduled_tool,
             tool_args=dict(payload.get("tool_args", {})),
         )
         return {"task": task}
 
     if action == "run_scheduled_cycle":
+        require_admin()
         from nova_core.ops.scheduler import run_scheduled_maintenance_cycle
 
         return run_scheduled_maintenance_cycle(
@@ -612,6 +816,15 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
             artifacts_dir=artifacts,
             run_feedback_sft=bool(payload.get("run_feedback_sft", True)),
             run_eval_on_candidate=bool(payload.get("run_eval", True)),
+        )
+
+    if action == "run_due_scheduled_tasks":
+        from nova_core.ops.scheduler import run_due_scheduled_tasks
+
+        return run_due_scheduled_tasks(
+            store=store,
+            memory=memory,
+            artifacts_dir=artifacts,
         )
 
     # --- Tools & Workspace ---
@@ -634,7 +847,6 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
         task = agent.run_task(
             user_id=payload["user_id"],
             goal=payload["goal"],
-            auto_approve=bool(payload.get("auto_approve", False)),
         )
         return {"task": task}
 
@@ -648,13 +860,31 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
 
     # --- System & Admin ---
     if action == "get_settings":
-        _resolve_active_checkpoint(artifacts, store)
-        return {"settings": store.get_system_settings()}
+        settings = store.get_system_settings()
+        if role == "admin":
+            _resolve_active_checkpoint(artifacts, store)
+            return {"settings": store.get_system_settings()}
+        published_ckpt, published_tok = _resolve_published_checkpoint(artifacts, store)
+        return {
+            "settings": {
+                "deployment_mode": settings.get("deployment_mode", "local"),
+                "active_checkpoint": published_ckpt,
+                "active_tokenizer": published_tok,
+                "production_checkpoint": published_ckpt,
+                "remote_inference_url": "",
+                "sandbox_timeout_sec": settings.get("sandbox_timeout_sec", 8),
+                "allow_web_research": settings.get("allow_web_research", True),
+            }
+        }
 
     if action == "update_settings":
         if payload.get("role") != "admin":
             raise ValueError("Admin role required to update system settings.")
-        settings = store.update_system_settings(payload.get("updates", {}))
+        updates = dict(payload.get("updates", {}))
+        protected_model_keys = {"active_checkpoint", "active_tokenizer", "production_checkpoint"}
+        if protected_model_keys.intersection(updates):
+            raise ValueError("Model checkpoint pointers can only be changed through the model activation or evaluation-gated publishing workflow.")
+        settings = store.update_system_settings(updates)
         store.log_audit(payload["user_id"], "settings:update", "system", "ok", payload.get("updates", {}))
         return {"settings": settings}
 
@@ -683,6 +913,8 @@ def run_training_worker(job_id: str, resume: bool = False, repo_root: str | None
     m_cfg = ModelConfig(**cfg_blob["model"])
     t_cfg = TrainConfig(**cfg_blob["train"])
     run_dir = artifacts / "runs" / job_id
+    dataset_record = store.get_dataset_record(job["dataset_id"])
+    dataset_owner_id = dataset_record.get("created_by") if dataset_record else None
 
     store.update_training_job(job_id, status="running", error_message="")
 
@@ -712,6 +944,24 @@ def run_training_worker(job_id: str, resume: bool = False, repo_root: str | None
             should_stop=check_signal,
             on_step=on_step,
         )
+        manifest = {
+            "run_id": job_id,
+            "model_name": m_cfg.model_name,
+            "dataset_id": job["dataset_id"],
+            "created_by": job["user_id"],
+            "dataset_owner_id": dataset_owner_id,
+            "training_eligible": bool(dataset_record.get("training_eligible", True)) if dataset_record else True,
+            "steps_completed": summary.get("steps_completed", 0),
+            "latest_loss": summary.get("latest_loss"),
+            "latest_val_loss": summary.get("latest_val_loss"),
+            "checkpoint_path": summary.get("latest_checkpoint", ""),
+            "tokenizer_path": summary.get("tokenizer_path", ""),
+            "train_type": summary.get("train_type", "pretrain"),
+            "backend": job["backend"],
+        }
+        (run_dir / "run_manifest.json").write_text(
+            json.dumps(manifest, indent=2), encoding="utf-8"
+        )
         store.update_training_job(
             job_id,
             status=summary["status"],
@@ -721,7 +971,13 @@ def run_training_worker(job_id: str, resume: bool = False, repo_root: str | None
         )
         # Automatically activate the newly trained checkpoint if none is active yet
         settings = store.get_system_settings()
-        if not settings.get("active_checkpoint"):
+        owner = store.get_user_by_id(job["user_id"])
+        if (
+            not settings.get("active_checkpoint")
+            and owner
+            and owner.get("role") == "admin"
+            and not any(os.environ.get(name, "").lower() == "production" for name in ("NODE_ENV", "NOVA_ENV"))
+        ):
             store.update_system_settings(
                 {
                     "active_checkpoint": summary["latest_checkpoint"],
@@ -740,6 +996,9 @@ def _resolve_active_checkpoint(artifacts: Path, store: NovaStore) -> tuple[str, 
     tok = settings.get("active_tokenizer") or ""
     if ckpt and Path(ckpt).exists():
         return ckpt, tok
+    if any(os.environ.get(name, "").lower() == "production" for name in ("NODE_ENV", "NOVA_ENV")):
+        # Production models are activated only through the administrator-gated promotion flow.
+        return "", ""
     runs_dir = artifacts / "runs"
     if runs_dir.exists():
         candidates = sorted(
@@ -759,6 +1018,63 @@ def _resolve_active_checkpoint(artifacts: Path, store: NovaStore) -> tuple[str, 
                 )
                 return resolved_ckpt, resolved_tok
     return "", ""
+
+
+def _resolve_published_checkpoint(artifacts: Path, store: NovaStore) -> tuple[str, str]:
+    """Resolve only the administrator-published production model for end-user inference."""
+    settings = store.get_system_settings()
+    production_path = str(settings.get("production_checkpoint") or "")
+    versions = store.list_model_versions()
+    production_version = next(
+        (item for item in versions if item.get("status") == "production"),
+        None,
+    )
+    if not production_path:
+        return "", ""
+    if not production_version:
+        raise ValueError("Production pointer exists without a registered published model; contact an administrator.")
+    registered_path = str(production_version.get("checkpoint_path") or "")
+    if production_path and production_path != registered_path:
+        raise ValueError("Published model registry and production pointer disagree; contact an administrator.")
+    production_path = registered_path
+
+    if not production_path:
+        return "", ""
+
+    runs_root = (artifacts / "runs").resolve()
+    checkpoint = Path(production_path).expanduser().resolve()
+    try:
+        checkpoint.relative_to(runs_root)
+    except ValueError as exc:
+        raise ValueError("Published checkpoint is outside NOVA's managed model registry.") from exc
+    if not checkpoint.is_file():
+        raise ValueError("The published NOVA model checkpoint is missing.")
+    release_dir = checkpoint.parent.parent.resolve()
+    if not release_dir.name.startswith("published_"):
+        raise ValueError("The production model must be an immutable published release; republish this candidate.")
+    release_manifest_path = release_dir / "run_manifest.json"
+    try:
+        release_manifest = json.loads(release_manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("Published model release manifest is missing or invalid.") from exc
+    if release_manifest.get("immutable_release") is not True:
+        raise ValueError("The production model release is not marked immutable; republish this candidate.")
+
+    version = next(
+        (item for item in versions if str(Path(item.get("checkpoint_path", "")).resolve()) == str(checkpoint)),
+        {},
+    )
+    tokenizer = str(version.get("tokenizer_path") or "")
+    if not tokenizer:
+        tokenizer = str(checkpoint.parent.parent / "tokenizer.json")
+    tokenizer_path = Path(tokenizer).expanduser().resolve()
+    try:
+        tokenizer_path.relative_to(checkpoint.parent.parent.resolve())
+    except ValueError as exc:
+        raise ValueError("Published tokenizer must be inside its model run directory.") from exc
+    if not tokenizer_path.is_file():
+        raise ValueError("The published NOVA model tokenizer is missing.")
+    return str(checkpoint), str(tokenizer_path)
 
 
 def stream_chat_worker(payload: dict[str, Any], repo_root: str | None = None) -> int:
@@ -813,10 +1129,15 @@ def stream_chat_worker(payload: dict[str, Any], repo_root: str | None = None) ->
         flush=True,
     )
 
-    default_ckpt, default_tok = _resolve_active_checkpoint(_artifacts, store)
-    conv_ckpt = conv.get("model_checkpoint") or ""
-    ckpt_path = conv_ckpt if (conv_ckpt and Path(conv_ckpt).exists()) else default_ckpt
-    tok_path = default_tok
+    try:
+        ckpt_path, tok_path = _resolve_published_checkpoint(_artifacts, store)
+    except ValueError as exc:
+        print(json.dumps({"type": "error", "error": str(exc)}), flush=True)
+        return 1
+    if not ckpt_path:
+        message = "NOVA AI is not available yet because an administrator has not published a model."
+        print(json.dumps({"type": "error", "error": message}), flush=True)
+        return 1
     if ckpt_path and Path(ckpt_path).exists():
         cand_tok = Path(ckpt_path).parent.parent / "tokenizer.json"
         if cand_tok.exists():
@@ -873,13 +1194,7 @@ def stream_chat_worker(payload: dict[str, Any], repo_root: str | None = None) ->
             return 0
 
     if not ckpt_path or not Path(ckpt_path).exists():
-        msg = (
-            "No trained NOVA model checkpoint is currently loaded.\n\n"
-            "To generate text from your own from-scratch Transformer model:\n"
-            "1. Open **Training Studio** in the sidebar.\n"
-            "2. Select `nova-pico-local` and dataset `nova_basic_conversations`.\n"
-            "3. Click **Start Training Run** to train and save an actual checkpoint.\n"
-        )
+        msg = "The published NOVA model checkpoint is unavailable. Please contact an administrator."
         print(json.dumps({"type": "delta", "text": msg}), flush=True)
         saved = store.add_message(
             conv_id,

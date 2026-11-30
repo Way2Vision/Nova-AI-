@@ -99,7 +99,7 @@ export default function App() {
     if (res.ok) {
       const data = await res.json();
       setCheckpoints(data.checkpoints || []);
-      setActiveCheckpoint(data.settings?.active_checkpoint || '');
+      setActiveCheckpoint(data.settings?.production_checkpoint || '');
     }
   }, [token]);
 
@@ -159,7 +159,7 @@ export default function App() {
         </div>
 
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {SIDEBAR_ITEMS.map((item) => {
+          {SIDEBAR_ITEMS.filter((item) => user.role === 'admin' || !['training', 'models'].includes(item.id)).map((item) => {
             const Icon = item.icon;
             const active = page === item.id;
             return (
@@ -215,7 +215,7 @@ export default function App() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {SIDEBAR_ITEMS.map((item) => {
+            {SIDEBAR_ITEMS.filter((item) => user.role === 'admin' || !['training', 'models'].includes(item.id)).map((item) => {
               const Icon = item.icon;
               return (
                 <button
@@ -263,8 +263,8 @@ export default function App() {
           <div className="flex items-center gap-3 text-xs">
             <span className="hidden sm:inline font-mono text-slate-500 dark:text-slate-400">
               {activeCheckpoint
-                ? `Model loaded (${activeCheckpoint.split('/').slice(-2).join('/')})`
-                : 'No checkpoint loaded'}
+                ? `Published model (${activeCheckpoint.split('/').slice(-2).join('/')})`
+                : 'No published model'}
             </span>
             <button
               type="button"
@@ -283,6 +283,7 @@ export default function App() {
               token={token}
               activeCheckpoint={activeCheckpoint}
               checkpoints={checkpoints}
+              canTrain={user.role === 'admin'}
               onGoToTraining={() => setPage('training')}
               onRunCodeSnippet={(lang, code) => {
                 setCodeSnippet({ lang, code });
@@ -291,7 +292,7 @@ export default function App() {
             />
           )}
 
-          {page === 'training' && (
+          {page === 'training' && user.role === 'admin' && (
             <TrainingStudio
               token={token}
               presets={presets}
@@ -300,7 +301,7 @@ export default function App() {
             />
           )}
 
-          {page === 'models' && (
+          {page === 'models' && user.role === 'admin' && (
             <ModelsPanel
               token={token}
               presets={presets}

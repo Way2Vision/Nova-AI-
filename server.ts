@@ -12,10 +12,10 @@ const WORKSPACE_ROOT = __dirname;
 const NOVA_ROOT = path.resolve(WORKSPACE_ROOT, 'nova_ai');
 const NOVA_SRC = path.resolve(NOVA_ROOT, 'src');
 const NOVA_USER_WORKSPACE = path.resolve(NOVA_ROOT, 'artifacts', 'workspace');
-const PORT = 3000;
+const PORT = Number.parseInt(process.env.PORT ?? '3000', 10) || 3000;
 
 const configuredSessionSecret = process.env.NOVA_SESSION_SECRET ?? '';
-if (process.env.NODE_ENV === 'production' && configuredSessionSecret.length < 32) {
+if ([process.env.NODE_ENV, process.env.NOVA_ENV].some((value) => value?.toLowerCase() === 'production') && configuredSessionSecret.length < 32) {
   throw new Error('NOVA_SESSION_SECRET must be set to at least 32 characters in production.');
 }
 const SESSION_SECRET =
@@ -82,19 +82,40 @@ function rateLimit(maxHits: number, windowMs: number) {
   };
 }
 
-function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (req.authUser?.role !== 'admin') {
+    res.status(403).json({ error: 'Administrator access required.' });
+    return;
+  }
+  next();
+}
+
+async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   const auth = req.headers.authorization || '';
   if (!auth.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Authentication required.' });
     return;
   }
-  const user = verifyToken(auth.slice(7).trim());
-  if (!user) {
+  const tokenUser = verifyToken(auth.slice(7).trim());
+  if (!tokenUser) {
     res.status(401).json({ error: 'Session expired or invalid.' });
     return;
   }
-  req.authUser = user;
-  next();
+  try {
+    // Never trust role claims for authorization after login: re-read the account
+    // so disabled/deleted users and demoted admins lose access immediately.
+    const current = await callNovaRpc('get_user', { user_id: tokenUser.id });
+    const account = current.user as { id: string; email: string; role: string } | undefined;
+    if (!account || account.id !== tokenUser.id) {
+      res.status(401).json({ error: 'Account is no longer available.' });
+      return;
+    }
+    req.authUser = { ...tokenUser, email: account.email, role: account.role };
+    next();
+  } catch {
+    // Fail closed if account state cannot be verified.
+    res.status(503).json({ error: 'Unable to verify account status. Please retry.' });
+  }
 }
 
 function runPython(
@@ -133,10 +154,15 @@ function runPython(
   });
 }
 
-async function callNovaRpc(action: string, payload: Record<string, unknown> = {}) {
+async function callNovaRpc(
+  action: string,
+  payload: Record<string, unknown> = {},
+  timeoutMs = 25_000,
+) {
   const res = await runPython(
     ['-m', 'nova_core.service', 'rpc', '--action', action, '--repo-root', NOVA_ROOT],
     JSON.stringify(payload),
+    timeoutMs,
   );
   let parsed: { ok: boolean; data?: Record<string, unknown>; error?: string } | null = null;
   try {
@@ -199,8 +225,37 @@ async function collectRepoFiles(dir: string, relBase = ''): Promise<RepoFileEntr
   return files.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+let schedulerTickRunning = false;
+
+function startScheduledTaskRunner() {
+  if (process.env.NOVA_SCHEDULER_ENABLED === 'false') {
+    console.log('NOVA scheduled task runner is disabled by configuration.');
+    return;
+  }
+
+  const runDueTasks = async () => {
+    if (schedulerTickRunning) return;
+    schedulerTickRunning = true;
+    try {
+      const result = await callNovaRpc('run_due_scheduled_tasks', {}, 30 * 60 * 1000);
+      const executed = Array.isArray(result.executed) ? result.executed.length : 0;
+      if (executed > 0) console.log(`NOVA scheduler executed ${executed} due task(s).`);
+    } catch (err) {
+      console.error('NOVA scheduled task runner failed:', err);
+    } finally {
+      schedulerTickRunning = false;
+    }
+  };
+
+  const timer = setInterval(() => { void runDueTasks(); }, 60_000);
+  timer.unref();
+  void runDueTasks();
+}
+
 async function createServer() {
   const app = express();
+  const proxyHops = Number.parseInt(process.env.NOVA_TRUST_PROXY_HOPS ?? '0', 10);
+  app.set('trust proxy', Number.isFinite(proxyHops) && proxyHops > 0 ? proxyHops : false);
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -402,20 +457,25 @@ async function createServer() {
   });
 
   // --- Models & Training ---
-  app.get('/api/models', requireAuth, async (_req, res) => {
+  app.get('/api/models', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('list_models'));
+      res.json(await callNovaRpc('list_models', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      }));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list models' });
     }
   });
 
-  app.post('/api/models/activate', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/models/activate', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(
         await callNovaRpc('select_checkpoint', {
           checkpoint_path: req.body?.checkpoint_path ?? '',
           tokenizer_path: req.body?.tokenizer_path ?? '',
+          user_id: req.authUser!.id,
+          role: req.authUser!.role,
         }),
       );
     } catch (err) {
@@ -423,26 +483,34 @@ async function createServer() {
     }
   });
 
-  app.get('/api/train/jobs', requireAuth, async (req: AuthedRequest, res) => {
+  app.get('/api/train/jobs', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('list_training_jobs', { user_id: req.authUser!.id }));
+      res.json(await callNovaRpc('list_training_jobs', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      }));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list jobs' });
     }
   });
 
-  app.get('/api/train/jobs/:id', requireAuth, async (req: AuthedRequest, res) => {
+  app.get('/api/train/jobs/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('get_training_job', { job_id: req.params.id }));
+      res.json(await callNovaRpc('get_training_job', {
+        job_id: req.params.id,
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      }));
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'Job not found' });
     }
   });
 
-  app.post('/api/train/jobs', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/train/jobs', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       const created = await callNovaRpc('create_training_job', {
         user_id: req.authUser!.id,
+        role: req.authUser!.role,
         model_config: req.body?.model_config,
         train_config: req.body?.train_config,
         dataset_id: req.body?.dataset_id ?? 'nova_core_foundations',
@@ -456,7 +524,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/train/jobs/:id/control', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/train/jobs/:id/control', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       const signal = String(req.body?.signal || '');
       if (!['paused', 'stopped', 'running'].includes(signal)) {
@@ -516,7 +584,6 @@ async function createServer() {
         await callNovaRpc('run_agent_task', {
           user_id: req.authUser!.id,
           goal: req.body?.goal ?? '',
-          auto_approve: Boolean(req.body?.auto_approve),
         }),
       );
     } catch (err) {
@@ -540,8 +607,10 @@ async function createServer() {
 
   app.get('/api/workspace/artifact', requireAuth, async (req: AuthedRequest, res) => {
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
-    const resolved = path.resolve(NOVA_USER_WORKSPACE, rel);
-    if (!resolved.startsWith(NOVA_USER_WORKSPACE + path.sep)) {
+    const accountKey = crypto.createHash('sha256').update(req.authUser!.id).digest('hex');
+    const userWorkspace = path.resolve(NOVA_USER_WORKSPACE, 'users', accountKey);
+    const resolved = path.resolve(userWorkspace, rel);
+    if (!resolved.startsWith(userWorkspace + path.sep)) {
       res.status(403).json({ error: 'Forbidden path' });
       return;
     }
@@ -647,7 +716,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/train/feasibility', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/train/feasibility', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(
         await callNovaRpc('check_training_feasibility', {
@@ -661,23 +730,31 @@ async function createServer() {
   });
 
   // --- Dataset Ingestion, Provenance, Preview & Deletion ---
-  app.get('/api/datasets', requireAuth, async (_req, res) => {
+  app.get('/api/datasets', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('list_dataset_catalog'));
+      res.json(await callNovaRpc('list_dataset_catalog', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      }));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load datasets' });
     }
   });
 
-  app.get('/api/datasets/:id/preview', requireAuth, async (req: AuthedRequest, res) => {
+  app.get('/api/datasets/:id/preview', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('preview_dataset', { dataset_id: req.params.id, limit: 15 }));
+      res.json(await callNovaRpc('preview_dataset', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+        dataset_id: req.params.id,
+        limit: 15,
+      }));
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'Dataset not found' });
     }
   });
 
-  app.post('/api/datasets/ingest', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/datasets/ingest', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.status(201).json(
         await callNovaRpc('ingest_dataset_texts', {
@@ -695,7 +772,7 @@ async function createServer() {
     }
   });
 
-  app.post('/api/datasets/download', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/datasets/download', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.status(201).json(
         await callNovaRpc('ingest_dataset_url', {
@@ -712,11 +789,12 @@ async function createServer() {
     }
   });
 
-  app.delete('/api/datasets/:id', requireAuth, async (req: AuthedRequest, res) => {
+  app.delete('/api/datasets/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(
         await callNovaRpc('delete_dataset', {
           user_id: req.authUser!.id,
+          role: req.authUser!.role,
           dataset_id: req.params.id,
         }),
       );
@@ -726,11 +804,12 @@ async function createServer() {
   });
 
   // --- Supervised Instruction Fine-Tuning (SFT/LoRA) & Preference Feedback ---
-  app.post('/api/train/finetune', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/train/finetune', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.status(201).json(
         await callNovaRpc('run_sft_finetune', {
           user_id: req.authUser!.id,
+          role: req.authUser!.role,
           base_checkpoint: req.body?.base_checkpoint ?? '',
           tokenizer_path: req.body?.tokenizer_path ?? '',
           dataset_id: req.body?.dataset_id ?? 'nova_chatgpt_omni_curriculum',
@@ -773,11 +852,12 @@ async function createServer() {
     }
   });
 
-  app.post('/api/feedback/tune', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/feedback/tune', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.status(201).json(
         await callNovaRpc('run_feedback_tuning', {
           user_id: req.authUser!.id,
+          role: req.authUser!.role,
           steps: req.body?.steps ?? 5,
         }),
       );
@@ -811,21 +891,25 @@ async function createServer() {
   });
 
   // --- Evaluation, Comparison, Gated Promotion & Rollback ---
-  app.get('/api/evals', requireAuth, async (_req, res) => {
+  app.get('/api/evals', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('list_evaluations'));
+      res.json(await callNovaRpc('list_evaluations', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      }));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list evaluations' });
     }
   });
 
-  app.post('/api/evals/run', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/evals/run', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.status(201).json(
         await callNovaRpc('run_evaluation', {
           user_id: req.authUser!.id,
           checkpoint_path: req.body?.checkpoint_path ?? '',
           tokenizer_path: req.body?.tokenizer_path ?? '',
+          role: req.authUser!.role,
         }),
       );
     } catch (err) {
@@ -833,12 +917,14 @@ async function createServer() {
     }
   });
 
-  app.post('/api/evals/compare', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/evals/compare', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(
         await callNovaRpc('compare_evaluations', {
           baseline_report_id: req.body?.baseline_report_id,
           candidate_report_id: req.body?.candidate_report_id,
+          user_id: req.authUser!.id,
+          role: req.authUser!.role,
         }),
       );
     } catch (err) {
@@ -846,13 +932,14 @@ async function createServer() {
     }
   });
 
-  app.post('/api/models/promote', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/models/promote', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(
         await callNovaRpc('promote_model_version', {
           user_id: req.authUser!.id,
           checkpoint_path: req.body?.checkpoint_path ?? '',
           auto_eval: req.body?.auto_eval ?? true,
+          role: req.authUser!.role,
         }),
       );
     } catch (err) {
@@ -860,9 +947,12 @@ async function createServer() {
     }
   });
 
-  app.post('/api/models/rollback', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/models/rollback', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('rollback_model_version', { user_id: req.authUser!.id }));
+      res.json(await callNovaRpc('rollback_model_version', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      }));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Rollback failed' });
     }
@@ -886,6 +976,7 @@ async function createServer() {
           interval: req.body?.interval ?? 'daily',
           tool_name: req.body?.tool_name ?? 'continuous_learning_cycle',
           tool_args: req.body?.tool_args ?? {},
+          role: req.authUser!.role,
         }),
       );
     } catch (err) {
@@ -893,13 +984,14 @@ async function createServer() {
     }
   });
 
-  app.post('/api/schedules/run-cycle', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/schedules/run-cycle', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(
         await callNovaRpc('run_scheduled_cycle', {
           user_id: req.authUser!.id,
           run_feedback_sft: req.body?.run_feedback_sft ?? true,
           run_eval: req.body?.run_eval ?? true,
+          role: req.authUser!.role,
         }),
       );
     } catch (err) {
@@ -908,9 +1000,12 @@ async function createServer() {
   });
 
   // --- Settings & Admin ---
-  app.get('/api/settings', requireAuth, async (_req, res) => {
+  app.get('/api/settings', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      res.json(await callNovaRpc('get_settings'));
+      res.json(await callNovaRpc('get_settings', {
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      }));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Settings failed' });
     }
@@ -1085,6 +1180,7 @@ except (ConfigValidationError, TypeError, KeyError, ValueError) as exc:
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`NOVA AI Full-Stack Server listening on http://0.0.0.0:${PORT}`);
+    startScheduledTaskRunner();
   });
 }
 

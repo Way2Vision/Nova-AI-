@@ -1,9 +1,11 @@
-"""Functioning internal tool ecosystem with strict validation, sandboxing, and SSRF controls."""
+"""Internal tools with argument validation, per-user workspaces, subprocess limits, and SSRF controls."""
 
 from __future__ import annotations
 
 import ast
 import csv
+import hashlib
+import http.client
 from dataclasses import dataclass
 from html.parser import HTMLParser
 import io
@@ -14,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import ssl
 import statistics
 import struct
 import subprocess
@@ -82,33 +85,156 @@ class _HTMLTextExtractor(HTMLParser):
         self.texts.append(cleaned)
 
 
+def _resolve_public_addresses(host: str, port: int) -> list[tuple[Any, ...]]:
+    """Resolve a hostname and reject the entire answer if any address is non-public."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, ValueError) as exc:
+        raise ToolExecutionError(f"DNS resolution failed or URL port is invalid for {host}: {exc}") from exc
+    if not infos:
+        raise ToolExecutionError(f"DNS returned no addresses for {host}.")
+    for info in infos:
+        ip_str = info[4][0].split("%", 1)[0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError as exc:
+            raise ToolExecutionError(f"DNS returned an invalid IP address for {host}.") from exc
+        if not ip_obj.is_global:
+            raise ToolExecutionError(f"Blocked non-public IP target ({ip_str}).")
+    return infos
+
+
+def _connect_to_public_address(
+    host: str,
+    port: int,
+    timeout: Any,
+    source_address: tuple[str, int] | None = None,
+) -> socket.socket:
+    """Connect to a validated numeric IP, avoiding a second DNS lookup (DNS-rebinding defense)."""
+    infos = _resolve_public_addresses(host, port)
+    last_error: OSError | None = None
+    for family, socktype, proto, _canonname, sockaddr in infos:
+        sock = socket.socket(family, socktype, proto)
+        try:
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            # sockaddr contains the numeric address returned by the validated lookup.
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            last_error = exc
+            sock.close()
+    raise ToolExecutionError(f"Could not connect to validated public host {host}: {last_error}")
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTP connection that pins the socket to the address validated at connect time."""
+
+    def connect(self) -> None:
+        self.sock = _connect_to_public_address(
+            self.host, self.port, self.timeout, self.source_address
+        )
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection with DNS pinning and normal certificate/hostname verification."""
+
+    def connect(self) -> None:
+        raw_sock = _connect_to_public_address(
+            self.host, self.port, self.timeout, self.source_address
+        )
+        try:
+            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
+        except Exception:
+            raw_sock.close()
+            raise
+
+
+class _PinnedHTTPHandler(urllib_request.HTTPHandler):
+    def http_open(self, req: Any) -> Any:
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class _PinnedHTTPSHandler(urllib_request.HTTPSHandler):
+    def https_open(self, req: Any) -> Any:
+        return self.do_open(
+            _PinnedHTTPSConnection,
+            req,
+            context=self._context,
+            check_hostname=self._check_hostname,
+        )
+
+
 def _validate_public_http_url(raw_url: str) -> str:
     parsed = urllib_parse.urlparse(raw_url.strip())
     if parsed.scheme not in {"http", "https"}:
         raise ToolExecutionError("Only http:// and https:// URLs are permitted.")
     host = parsed.hostname
-    if not host:
-        raise ToolExecutionError("URL missing hostname.")
-    if host.lower() in {"localhost", "localhost.localdomain"}:
+    if not host or parsed.username is not None or parsed.password is not None:
+        raise ToolExecutionError("URL must contain a hostname and must not include credentials.")
+    if host.lower().rstrip(".") in {"localhost", "localhost.localdomain"}:
         raise ToolExecutionError("Access to localhost is blocked.")
-
     try:
-        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
-    except socket.gaierror as exc:
-        raise ToolExecutionError(f"DNS resolution failed for {host}: {exc}") from exc
-
-    for info in infos:
-        ip_str = info[4][0]
-        ip_obj = ipaddress.ip_address(ip_str)
-        if (
-            ip_obj.is_private
-            or ip_obj.is_loopback
-            or ip_obj.is_link_local
-            or ip_obj.is_reserved
-            or ip_obj.is_multicast
-        ):
-            raise ToolExecutionError(f"Blocked non-public IP target ({ip_str}).")
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as exc:
+        raise ToolExecutionError(f"URL port is invalid for {host}: {exc}") from exc
+    _resolve_public_addresses(host, port)
     return raw_url.strip()
+
+
+class _PublicRedirectHandler(urllib_request.HTTPRedirectHandler):
+    """Revalidate every redirect target so public URLs cannot redirect into private networks."""
+
+    def __init__(self, allowed_hosts: tuple[str, ...] | None = None) -> None:
+        super().__init__()
+        self.allowed_hosts = allowed_hosts
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        target = _validate_public_http_url(newurl)
+        parsed = urllib_parse.urlparse(target)
+        target_host = (parsed.hostname or "").lower().rstrip(".")
+        if self.allowed_hosts and not any(
+            target_host == domain or target_host.endswith("." + domain)
+            for domain in self.allowed_hosts
+        ):
+            raise ToolExecutionError(f"Redirect host '{target_host}' is not on the permitted host allowlist.")
+        if urllib_parse.urlparse(req.full_url).scheme == "https" and parsed.scheme != "https":
+            raise ToolExecutionError("HTTPS-to-HTTP redirects are blocked.")
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def safe_urlopen(
+    request: Any,
+    *,
+    timeout: int = 8,
+    allowed_hosts: tuple[str, ...] | None = None,
+) -> Any:
+    """Open a public URL while validating the initial target and every redirect."""
+    raw_url = request.full_url if hasattr(request, "full_url") else str(request)
+    initial = _validate_public_http_url(raw_url)
+    initial_host = (urllib_parse.urlparse(initial).hostname or "").lower().rstrip(".")
+    if allowed_hosts and not any(
+        initial_host == domain or initial_host.endswith("." + domain)
+        for domain in allowed_hosts
+    ):
+        raise ToolExecutionError(f"Initial host '{initial_host}' is not on the permitted host allowlist.")
+    opener = urllib_request.build_opener(
+        urllib_request.ProxyHandler({}),
+        _PublicRedirectHandler(allowed_hosts),
+        _PinnedHTTPHandler(),
+        _PinnedHTTPSHandler(),
+    )
+    return opener.open(request, timeout=timeout)
+
+
+def user_workspace_path(workspace_root: str | Path, user_id: str) -> Path:
+    """Return a stable, traversal-safe private workspace directory for one account."""
+    if not user_id.strip():
+        raise ToolExecutionError("A user identity is required for workspace access.")
+    account_key = hashlib.sha256(user_id.encode("utf-8")).hexdigest()
+    return Path(workspace_root).resolve() / "users" / account_key
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,7 +248,7 @@ class ToolDefinition:
 
 
 class ToolRegistry:
-    """Registry and execution sandbox for NOVA AI's 14 internal tools."""
+    """Registry for NOVA AI internal tools and per-user workspace execution."""
 
     def __init__(
         self,
@@ -224,7 +350,7 @@ class ToolRegistry:
             ToolDefinition(
                 name="python_exec",
                 category="coding",
-                description="Execute Python code inside an isolated temporary sandbox with strict timeout.",
+                description="Execute Python code in a temporary subprocess with a strict timeout; production use requires an OS-level sandbox.",
                 permission_tier="execute",
                 requires_approval=False,
                 handler=self._tool_python_exec,
@@ -234,7 +360,7 @@ class ToolRegistry:
             ToolDefinition(
                 name="javascript_exec",
                 category="coding",
-                description="Execute JavaScript code via Node.js inside an isolated temporary sandbox.",
+                description="Execute JavaScript in a temporary Node.js subprocess; production use requires an OS-level sandbox.",
                 permission_tier="execute",
                 requires_approval=False,
                 handler=self._tool_javascript_exec,
@@ -394,6 +520,14 @@ class ToolRegistry:
         raise ToolExecutionError(f"Unsupported file_ops action: {action}")
 
     def _tool_python_exec(self, _user_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        if (
+            any(os.environ.get(name, "").lower() == "production" for name in ("NODE_ENV", "NOVA_ENV"))
+            and os.environ.get("NOVA_ALLOW_UNSANDBOXED_CODE_EXECUTION", "").lower() != "true"
+        ):
+            raise ToolExecutionError(
+                "Python execution is disabled in production because this subprocess is not an OS-level sandbox. "
+                "Configure a dedicated isolated execution service before enabling it."
+            )
         code = str(args.get("code", ""))
         if not code.strip():
             raise ToolExecutionError("Python code cannot be empty.")
@@ -421,7 +555,7 @@ class ToolRegistry:
                     "exit_code": proc.returncode,
                     "stdout": proc.stdout[:16000],
                     "stderr": proc.stderr[:16000],
-                    "sandbox": "python3 -I isolated temp directory",
+                    "execution_mode": "temporary subprocess; not an OS security boundary",
                 }
             except subprocess.TimeoutExpired:
                 raise ToolExecutionError(
@@ -429,6 +563,14 @@ class ToolRegistry:
                 )
 
     def _tool_javascript_exec(self, _user_id: str, args: dict[str, Any]) -> dict[str, Any]:
+        if (
+            any(os.environ.get(name, "").lower() == "production" for name in ("NODE_ENV", "NOVA_ENV"))
+            and os.environ.get("NOVA_ALLOW_UNSANDBOXED_CODE_EXECUTION", "").lower() != "true"
+        ):
+            raise ToolExecutionError(
+                "JavaScript execution is disabled in production because this subprocess is not an OS-level sandbox. "
+                "Configure a dedicated isolated execution service before enabling it."
+            )
         code = str(args.get("code", ""))
         if not code.strip():
             raise ToolExecutionError("JavaScript code cannot be empty.")
@@ -455,7 +597,7 @@ class ToolRegistry:
                     "exit_code": proc.returncode,
                     "stdout": proc.stdout[:16000],
                     "stderr": proc.stderr[:16000],
-                    "sandbox": "node isolated temp directory",
+                    "execution_mode": "temporary subprocess; not an OS security boundary",
                 }
             except subprocess.TimeoutExpired:
                 raise ToolExecutionError(
@@ -697,7 +839,7 @@ class ToolRegistry:
                 safe_url,
                 headers={"User-Agent": "NOVA-AI-Research/1.0"},
             )
-            with urllib_request.urlopen(req, timeout=8) as resp:
+            with safe_urlopen(req, timeout=8) as resp:
                 raw_html = resp.read(256_000).decode("utf-8", errors="replace")
             parser = _HTMLTextExtractor()
             parser.feed(raw_html)
@@ -715,7 +857,7 @@ class ToolRegistry:
                 search_url,
                 headers={"User-Agent": "NOVA-AI-Research/1.0"},
             )
-            with urllib_request.urlopen(req, timeout=8) as resp:
+            with safe_urlopen(req, timeout=8) as resp:
                 html_doc = resp.read(256_000).decode("utf-8", errors="replace")
             parser = _HTMLTextExtractor()
             parser.feed(html_doc)

@@ -184,18 +184,18 @@ export function MemoryKnowledgePanel({ token }: MemoryKnowledgePanelProps) {
 
   return (
     <div className="space-y-8">
-      {/* Semantic Search Bar */}
+      {/* Knowledge Search Bar */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-4">
         <div className="flex items-center gap-2">
           <Search className="w-4 h-4 text-blue-600" />
-          <h1 className="text-lg font-bold">Memory &amp; Knowledge Semantic Retrieval</h1>
+          <h1 className="text-lg font-bold">Memory &amp; Knowledge Search</h1>
         </div>
         <form onSubmit={handleSearch} className="flex gap-3">
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Test semantic retrieval across approved memories and indexed documents..."
+            placeholder="Search approved memories and indexed documents using NOVA's local term-matching retrieval..."
             className="flex-1 px-3 py-2 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
           />
           <button
@@ -386,7 +386,7 @@ export function MemoryKnowledgePanel({ token }: MemoryKnowledgePanelProps) {
               rows={4}
               value={docContent}
               onChange={(e) => setDocContent(e.target.value)}
-              placeholder="Paste documentation or notes to chunk and index for semantic chat retrieval..."
+              placeholder="Paste documentation or notes to chunk and index for local chat retrieval..."
               className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
             <button

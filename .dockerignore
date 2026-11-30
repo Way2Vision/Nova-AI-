@@ -1,0 +1,14 @@
+.git
+.github
+node_modules
+dist
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.venv
+**/venv
+nova_ai/artifacts
+*.log
+.env
+**/.env
