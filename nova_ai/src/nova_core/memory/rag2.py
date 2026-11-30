@@ -199,24 +199,29 @@ class RAG2Index:
         """Rank only caller-owned chunks using reciprocal-rank fusion."""
         if not chunks or top_k <= 0:
             return []
-        ids = [str(chunk["id"]) for chunk in chunks]
-        placeholders = ",".join("?" for _ in ids)
+        allowed_ids = {str(chunk["id"]) for chunk in chunks}
         with self._connect() as conn:
             rows = conn.execute(
-                f"""
+                """
                 SELECT chunk_id, embedding_json
                 FROM nova_rag2_embeddings
-                WHERE user_id = ? AND chunk_id IN ({placeholders})
+                WHERE user_id = ?
                 """,
-                (user_id, *ids),
+                (user_id,),
             ).fetchall()
 
-        stored = {row["chunk_id"]: json.loads(row["embedding_json"]) for row in rows}
+        stored = {
+            row["chunk_id"]: json.loads(row["embedding_json"])
+            for row in rows
+            if row["chunk_id"] in allowed_ids
+        }
         semantic_scores: dict[str, float] = {}
         if stored:
             query_vector = self.embedder.encode([query])[0]
             for chunk_id, vector in stored.items():
-                semantic_scores[chunk_id] = cosine_similarity(query_vector, vector)
+                score = cosine_similarity(query_vector, vector)
+                if score > 0.0:
+                    semantic_scores[chunk_id] = score
 
         lexical_order = sorted(
             (key for key, score in lexical_scores.items() if score > 0.0),
