@@ -468,6 +468,24 @@ async function createServer() {
     }
   });
 
+  app.post('/api/models/register-peft-candidate', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const candidateDir = String(req.body?.candidate_dir ?? '');
+      if (!candidateDir.trim()) {
+        res.status(400).json({ error: 'candidate_dir is required.' });
+        return;
+      }
+      const data = await callNovaRpc('register_peft_candidate', {
+        candidate_dir: candidateDir,
+        user_id: req.authUser!.id,
+        role: req.authUser!.role,
+      });
+      res.status(201).json(data);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'PEFT candidate registration failed' });
+    }
+  });
+
   app.post('/api/models/activate', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
     try {
       res.json(
