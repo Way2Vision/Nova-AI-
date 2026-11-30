@@ -238,6 +238,13 @@ def load_provider_from_checkpoint(
     if not ckpt_file.exists():
         raise FileNotFoundError(f"Checkpoint not found: {ckpt_file}")
 
+    if ckpt_file.name == "adapter_config.json":
+        if tokenizer_path is None:
+            raise ValueError("A local Hugging Face tokenizer directory is required for PEFT inference.")
+        from nova_core.inference.hf_peft import load_published_peft_provider
+
+        return load_published_peft_provider(ckpt_file, tokenizer_path)
+
     if ckpt_file.name.endswith(".json"):
         model, meta = PureNovaTransformer.load_checkpoint(ckpt_file)
         tok_file = Path(tokenizer_path or meta.get("tokenizer_path", ""))

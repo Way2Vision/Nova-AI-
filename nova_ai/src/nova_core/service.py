@@ -52,9 +52,76 @@ def handle_rpc(action: str, payload: dict[str, Any], repo_root: str | None = Non
             raise ValueError("Checkpoint must be inside NOVA's managed artifacts/runs directory.") from exc
         if not candidate.is_file():
             raise ValueError("Checkpoint file does not exist.")
-        if not (candidate.name.endswith(".nvckpt.json") or candidate.suffix == ".pt"):
+        if not (candidate.name.endswith(".nvckpt.json") or candidate.suffix == ".pt" or candidate.name == "adapter_config.json"):
             raise ValueError("Unsupported checkpoint format.")
         return candidate
+
+    if action == "register_peft_candidate":
+        require_admin()
+        candidate_raw = str(payload.get("candidate_dir") or "")
+        runs_root = (artifacts / "runs").resolve()
+        candidate_dir = Path(candidate_raw).expanduser().resolve()
+        try:
+            candidate_dir.relative_to(runs_root)
+        except ValueError as exc:
+            raise ValueError("Candidate directory must be inside NOVA's managed artifacts/runs directory.") from exc
+        if candidate_dir == runs_root or candidate_dir.name.startswith("published_") or not candidate_dir.is_dir():
+            raise ValueError("A valid, unpublished candidate directory is required.")
+        manifest_path = candidate_dir / "candidate_manifest.json"
+        if not manifest_path.is_file():
+            raise ValueError("candidate_manifest.json is missing.")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("artifact_type") != "nova_hf_peft_adapter_candidate":
+            raise ValueError("Unsupported candidate artifact type.")
+        if manifest.get("status") != "candidate_not_published":
+            raise ValueError("Only candidate_not_published artifacts can be registered.")
+        base_model = str(manifest.get("base_model") or "").strip()
+        if not base_model or len(base_model) > 256:
+            raise ValueError("Candidate manifest has an invalid base model.")
+        adapter_dir = (candidate_dir / "adapter").resolve()
+        tokenizer_dir = (candidate_dir / "tokenizer").resolve()
+        for folder in (adapter_dir, tokenizer_dir):
+            try:
+                folder.relative_to(candidate_dir)
+            except ValueError as exc:
+                raise ValueError("Candidate artifact paths must remain inside the candidate directory.") from exc
+        required_adapter_files = (adapter_dir / "adapter_config.json", adapter_dir / "adapter_model.safetensors")
+        if not all(path.is_file() for path in required_adapter_files):
+            raise ValueError("PEFT adapter config or safetensors weights are missing.")
+        if not tokenizer_dir.is_dir() or not (tokenizer_dir / "tokenizer_config.json").is_file():
+            raise ValueError("Saved Hugging Face tokenizer directory is missing or incomplete.")
+        run_manifest_path = candidate_dir / "run_manifest.json"
+        if run_manifest_path.exists():
+            raise ValueError("Candidate already has a run_manifest.json; refusing to overwrite it.")
+        import hashlib
+        candidate_hash = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        run_manifest = {
+            **manifest,
+            "run_id": candidate_dir.name,
+            "model_name": f"NOVA {candidate_dir.name}",
+            "model_format": "huggingface_peft",
+            "adapter_path": str(adapter_dir),
+            "checkpoint_path": str(required_adapter_files[0]),
+            "tokenizer_path": str(tokenizer_dir),
+            "candidate_manifest_sha256": candidate_hash,
+            "immutable_release": False,
+            "registered_by": user_id,
+        }
+        run_manifest_path.write_text(json.dumps(run_manifest, indent=2), encoding="utf-8")
+        version = store.upsert_model_version({
+            "model_name": run_manifest["model_name"],
+            "checkpoint_path": str(required_adapter_files[0]),
+            "tokenizer_path": str(tokenizer_dir),
+            "train_type": "qlora",
+            "step": int(manifest.get("train_examples", 0)),
+            "train_loss": manifest.get("evaluation_metrics", {}).get("eval_loss"),
+            "status": "candidate",
+        })
+        store.log_audit(user_id, "model:register_peft_candidate", candidate_dir.name, "ok", {
+            "base_model": base_model,
+            "candidate_manifest_sha256": candidate_hash,
+        })
+        return {"candidate": version, "manifest": run_manifest}
 
     # --- Auth & Users ---
     if action == "auth_status":
@@ -1072,7 +1139,11 @@ def _resolve_published_checkpoint(artifacts: Path, store: NovaStore) -> tuple[st
         tokenizer_path.relative_to(checkpoint.parent.parent.resolve())
     except ValueError as exc:
         raise ValueError("Published tokenizer must be inside its model run directory.") from exc
-    if not tokenizer_path.is_file():
+    is_peft_release = release_manifest.get("model_format") == "huggingface_peft"
+    if is_peft_release:
+        if checkpoint.name != "adapter_config.json" or not tokenizer_path.is_dir():
+            raise ValueError("Published PEFT adapter or tokenizer directory is missing.")
+    elif not tokenizer_path.is_file():
         raise ValueError("The published NOVA model tokenizer is missing.")
     return str(checkpoint), str(tokenizer_path)
 

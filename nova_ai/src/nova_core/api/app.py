@@ -160,7 +160,11 @@ def create_fastapi_app(repo_root: str | Path | None = None) -> FastAPI:
             tokenizer_path.relative_to(checkpoint_path.parent.parent.resolve())
         except ValueError as exc:
             raise HTTPException(status_code=503, detail="Published tokenizer path is invalid.") from exc
-        if not tokenizer_path.is_file():
+        is_peft_release = release_manifest.get("model_format") == "huggingface_peft"
+        if is_peft_release:
+            if checkpoint_path.name != "adapter_config.json" or not tokenizer_path.is_dir():
+                raise HTTPException(status_code=503, detail="Published PEFT adapter or tokenizer directory is missing.")
+        elif not tokenizer_path.is_file():
             raise HTTPException(status_code=503, detail="Published model tokenizer is missing.")
         provider = load_provider_from_checkpoint(str(checkpoint_path), str(tokenizer_path))
 

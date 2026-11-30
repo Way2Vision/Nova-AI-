@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY requirements.txt pyproject.toml ./
 RUN python3 -m pip install --no-cache-dir -r requirements.txt && \
-    python3 -m pip install --no-cache-dir -e ".[platform]"
+    python3 -m pip install --no-cache-dir -e ".[platform,hf-inference]"
 
 COPY . .
 
