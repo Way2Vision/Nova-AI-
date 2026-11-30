@@ -38,12 +38,12 @@ def load_cases(path: Path) -> list[dict[str, Any]]:
     return cases
 
 
-def evaluate(manager: MemoryManager, cases: list[dict[str, Any]], top_k: int) -> dict[str, Any]:
+def evaluate(manager: MemoryManager, user_id: str, cases: list[dict[str, Any]], top_k: int) -> dict[str, Any]:
     hits = 0
     reciprocal_ranks = []
     recall_values = []
     for case in cases:
-        results = manager.retrieve_relevant("benchmark-user", case["query"], top_k=top_k)
+        results = manager.retrieve_relevant(user_id, case["query"], top_k=top_k)
         retrieved = [item["document_name"] for item in results["knowledge"]]
         relevant = set(case["relevant_document_names"])
         matched = relevant.intersection(retrieved)
@@ -67,6 +67,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", required=True, help="Path to NOVA SQLite database.")
     parser.add_argument("--benchmark", required=True, type=Path, help="Held-out JSONL benchmark.")
+    parser.add_argument("--user-id", required=True, help="Existing NOVA user ID owning the indexed documents.")
     parser.add_argument("--top-k", type=int, default=5)
     args = parser.parse_args()
     if args.top_k < 1:
@@ -77,11 +78,11 @@ def main() -> None:
 
     os.environ["NOVA_RAG2_ENABLED"] = "false"
     lexical_manager = MemoryManager(store)
-    lexical = evaluate(lexical_manager, cases, args.top_k)
+    lexical = evaluate(lexical_manager, args.user_id, cases, args.top_k)
 
     os.environ["NOVA_RAG2_ENABLED"] = "true"
     rag2_manager = MemoryManager(store)
-    rag2 = evaluate(rag2_manager, cases, args.top_k)
+    rag2 = evaluate(rag2_manager, args.user_id, cases, args.top_k)
     if rag2_manager.rag2 is None:
         raise RuntimeError("RAG 2.0 was not initialized; check optional dependencies.")
 
