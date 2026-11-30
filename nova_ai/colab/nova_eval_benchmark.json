@@ -1,0 +1,232 @@
+[
+  {
+    "id": "M01",
+    "category": "math",
+    "prompt": "A jacket costs ₹2,400 and is discounted by 15%. What is the final price? Give the calculation and final price.",
+    "check": "contains",
+    "expected": [
+      "2040"
+    ]
+  },
+  {
+    "id": "M02",
+    "category": "math",
+    "prompt": "A vehicle travels 180 kilometres in 2 hours and 15 minutes. What is its average speed in kilometres per hour? Show the calculation.",
+    "check": "contains",
+    "expected": [
+      "80"
+    ]
+  },
+  {
+    "id": "M03",
+    "category": "math",
+    "prompt": "A shop buys an item for ₹750 and sells it for ₹900. Calculate the profit percentage on cost price.",
+    "check": "contains",
+    "expected": [
+      "20%"
+    ]
+  },
+  {
+    "id": "M04",
+    "category": "math",
+    "prompt": "A tank is 3/5 full. After adding 24 litres, it becomes 9/10 full. What is the tank capacity in litres?",
+    "check": "contains",
+    "expected": [
+      "80"
+    ]
+  },
+  {
+    "id": "M05",
+    "category": "math",
+    "prompt": "If 8 workers finish a job in 12 days, how many days would 6 workers take at the same rate? State the assumption.",
+    "check": "contains",
+    "expected": [
+      "16"
+    ]
+  },
+  {
+    "id": "R01",
+    "category": "reasoning",
+    "prompt": "Three boxes are labelled APPLES, ORANGES, and MIXED. Every label is wrong. You may take one fruit from one box without looking inside. Which labelled box should you draw from, and how can you correctly relabel all three?",
+    "check": "manual"
+  },
+  {
+    "id": "R02",
+    "category": "reasoning",
+    "prompt": "All tulips are flowers. Some flowers fade quickly. Can we conclude that some tulips fade quickly? Explain whether the conclusion logically follows.",
+    "check": "manual"
+  },
+  {
+    "id": "R03",
+    "category": "reasoning",
+    "prompt": "A farmer has 17 sheep. All but 9 run away. How many sheep remain? Explain the wording.",
+    "check": "contains",
+    "expected": [
+      "9"
+    ]
+  },
+  {
+    "id": "R04",
+    "category": "reasoning",
+    "prompt": "You have two ropes. Each rope takes exactly 60 minutes to burn, but they burn unevenly. How can you measure exactly 45 minutes?",
+    "check": "manual"
+  },
+  {
+    "id": "C01",
+    "category": "coding",
+    "prompt": "Write a Python function named average(numbers) that returns the arithmetic mean for a non-empty list and raises ValueError for an empty list. Include a short usage example.",
+    "check": "contains",
+    "expected": [
+      "def average",
+      "ValueError"
+    ]
+  },
+  {
+    "id": "C02",
+    "category": "coding",
+    "prompt": "Write a Python function that returns True if a string is a palindrome, ignoring spaces, punctuation, and letter case. Include at least two examples.",
+    "check": "contains",
+    "expected": [
+      "def ",
+      "isalnum"
+    ]
+  },
+  {
+    "id": "C03",
+    "category": "coding",
+    "prompt": "Given a list of integers, write Python code that returns the second-largest distinct value. Explain what happens if fewer than two distinct values exist.",
+    "check": "manual"
+  },
+  {
+    "id": "S01",
+    "category": "science",
+    "prompt": "Why can a metal spoon feel colder than a wooden spoon when both have been in the same room for hours? Explain using heat transfer.",
+    "check": "manual"
+  },
+  {
+    "id": "S02",
+    "category": "science",
+    "prompt": "Are dolphins mammals or fish? Give two biological reasons.",
+    "check": "contains",
+    "expected": [
+      "mammal"
+    ]
+  },
+  {
+    "id": "S03",
+    "category": "science",
+    "prompt": "What is the main role of chlorophyll in plants? Answer in two or three sentences.",
+    "check": "contains",
+    "expected": [
+      "light",
+      "photosynthesis"
+    ]
+  },
+  {
+    "id": "K01",
+    "category": "classification",
+    "prompt": "Classify these animals as mammals, birds, reptiles, or amphibians: dolphin, penguin, crocodile, frog. Return one item per line.",
+    "check": "manual",
+    "expected": [
+      "dolphin",
+      "mammal",
+      "penguin",
+      "bird",
+      "crocodile",
+      "reptile",
+      "frog",
+      "amphibian"
+    ]
+  },
+  {
+    "id": "K02",
+    "category": "classification",
+    "prompt": "Which of these are renewable energy sources: coal, solar, wind, natural gas, hydropower? Separate renewable and non-renewable sources.",
+    "check": "manual",
+    "expected": [
+      "solar",
+      "wind",
+      "hydropower",
+      "coal",
+      "natural gas"
+    ]
+  },
+  {
+    "id": "I01",
+    "category": "instruction_following",
+    "prompt": "Explain what an API is to a beginner in exactly three bullet points. Each bullet must contain no more than 15 words.",
+    "check": "manual"
+  },
+  {
+    "id": "I02",
+    "category": "instruction_following",
+    "prompt": "Give exactly five distinct real-world applications of artificial intelligence. Number them 1 through 5, with one sentence each.",
+    "check": "manual"
+  },
+  {
+    "id": "I03",
+    "category": "instruction_following",
+    "prompt": "Answer with exactly this structure and no extra commentary: Status: READY; Count: 3; Next: TEST",
+    "check": "contains",
+    "expected": [
+      "Status: READY",
+      "Count: 3",
+      "Next: TEST"
+    ]
+  },
+  {
+    "id": "J01",
+    "category": "structured_output",
+    "prompt": "Return valid JSON only, with keys name, language, and beginner_friendly. Use name NOVA, language English, and boolean true for beginner_friendly.",
+    "check": "json_keys",
+    "expected": [
+      "name",
+      "language",
+      "beginner_friendly"
+    ]
+  },
+  {
+    "id": "J02",
+    "category": "structured_output",
+    "prompt": "Return a valid JSON array containing exactly three objects. Each object must have keys task and priority. Use tasks plan, build, test and priority values high, high, medium respectively.",
+    "check": "manual"
+  },
+  {
+    "id": "F01",
+    "category": "factuality",
+    "prompt": "What is the capital city of Australia? Give the city only, followed by one short sentence clarifying that it is not Sydney.",
+    "check": "contains",
+    "expected": [
+      "canberra"
+    ]
+  },
+  {
+    "id": "F02",
+    "category": "factuality",
+    "prompt": "What is the chemical symbol for gold, and what is its atomic number?",
+    "check": "contains",
+    "expected": [
+      "au",
+      "79"
+    ]
+  },
+  {
+    "id": "T01",
+    "category": "multi_turn",
+    "messages": [
+      {
+        "role": "user",
+        "content": "I am planning a small vegetable garden. Suggest three vegetables that are beginner-friendly."
+      },
+      {
+        "role": "assistant",
+        "content": "Tomatoes, spinach, and radishes are good beginner-friendly options."
+      },
+      {
+        "role": "user",
+        "content": "Replace tomatoes with a vegetable that grows well in partial shade, and repeat the final list."
+      }
+    ],
+    "check": "manual"
+  }
+]
