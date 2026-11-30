@@ -30,7 +30,7 @@ Set these environment variables for the NOVA server process:
 
 ```dotenv
 NOVA_RAG2_ENABLED=true
-NOVA_RAG2_EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
+NOVA_RAG2_EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
 NOVA_RAG2_DEVICE=cpu
 NOVA_RAG2_BATCH_SIZE=32
 # Optional: enable a cross-encoder after hybrid retrieval (leave unset initially).
