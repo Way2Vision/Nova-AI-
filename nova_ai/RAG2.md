@@ -73,6 +73,33 @@ does not claim that retrieved passages are authoritative or that generated
 answers are automatically factually correct. Treat retrieved document content
 as untrusted data and retain prompt-injection defenses in the generation layer.
 
+## Retrieval evaluation
+
+Create a held-out JSONL file. Each line should contain a query and one or more
+relevant document names (the exact names used when the documents were indexed):
+
+```json
+{"query":"How do I resign from my job?","relevant_document_names":["employee-policy.pdf"]}
+{"query":"What is the annual leave allowance?","relevant_document_names":["leave-policy.pdf"]}
+```
+
+Run the evaluator from the repository root after installing the optional
+dependency and setting the embedding environment variables:
+
+```bash
+cd nova_ai
+PYTHONPATH=src python scripts/evaluate_rag2.py \
+  --database /path/to/nova.sqlite \
+  --user-id YOUR_EXISTING_USER_ID \
+  --benchmark /path/to/rag2-heldout.jsonl \
+  --top-k 5
+```
+
+It reports hit rate@K, recall@K and mean reciprocal rank (MRR) for the legacy
+retriever and RAG 2.0. Use a representative, held-out set; do not train on these
+queries. The evaluator backfills vectors for the selected user's existing
+documents when RAG 2.0 is first run.
+
 ## Tests
 
 From the repository root:
