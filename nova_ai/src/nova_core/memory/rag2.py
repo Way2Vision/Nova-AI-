@@ -154,6 +154,30 @@ class RAG2Index:
             )
         return len(records)
 
+    def ensure_indexed(self, user_id: str, chunks: Sequence[dict[str, Any]]) -> int:
+        """Backfill legacy lexical chunks and refresh vectors when the model changes."""
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for chunk in chunks:
+            grouped.setdefault(str(chunk["document_name"]), []).append(chunk)
+        expected_model = str(
+            getattr(self.embedder, "model_name", self.embedder.__class__.__name__)
+        )
+        indexed_count = 0
+        with self._connect() as conn:
+            existing_rows = conn.execute(
+                "SELECT chunk_id, model_name FROM nova_rag2_embeddings WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+        existing = {row["chunk_id"]: row["model_name"] for row in existing_rows}
+        for document_name, document_chunks in grouped.items():
+            needs_refresh = any(
+                existing.get(str(chunk["id"])) != expected_model
+                for chunk in document_chunks
+            )
+            if needs_refresh:
+                indexed_count += self.index_chunks(user_id, document_name, document_chunks)
+        return indexed_count
+
     def remove_document(self, user_id: str, document_name: str) -> int:
         with self._connect() as conn:
             cursor = conn.execute(
