@@ -170,10 +170,13 @@ def main() -> None:
         trust_remote_code=False,
     )
     model.config.use_cache = False
+    # Disable activation/gradient checkpointing for this starter T4 workflow.
+    # The previous run showed a re-entrant checkpoint autograd failure even though
+    # non-reentrant kwargs were supplied. At 1.5B parameters and batch size 1,
+    # first prioritize a correct backward pass; reduce max_length if VRAM is tight.
     model = prepare_model_for_kbit_training(
         model,
-        use_gradient_checkpointing=True,
-        gradient_checkpointing_kwargs={"use_reentrant": False},
+        use_gradient_checkpointing=False,
     )
     lora = LoraConfig(
         r=args.lora_rank,
@@ -184,11 +187,35 @@ def main() -> None:
         target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
     )
     model = get_peft_model(model, lora)
-    # Ensure the embedding outputs participate in autograd. This is required by
-    # re-entrant checkpointing and is a safe compatibility guard for PEFT stacks.
-    if hasattr(model, "enable_input_require_grads"):
-        model.enable_input_require_grads()
+    # Do not enable input gradients: checkpointing is deliberately disabled.
+    # Verify that PEFT actually exposed trainable adapter parameters.
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    if not trainable:
+        raise RuntimeError("No trainable LoRA parameters found after get_peft_model().")
     model.print_trainable_parameters()
+
+    # Run one real forward/backward probe before starting the long Trainer job.
+    # This catches disconnected autograd graphs immediately instead of wasting
+    # an entire training run.
+    probe_batch = CausalLMCollator(tokenizer)([train_data[0]])
+    probe_device = model.get_input_embeddings().weight.device
+    probe_batch = {key: value.to(probe_device) for key, value in probe_batch.items()}
+    model.train()
+    probe_output = model(**probe_batch)
+    if probe_output.loss is None or not probe_output.loss.requires_grad:
+        raise RuntimeError(
+            "QLoRA preflight failed: loss has no gradient. "
+            "Check trainable adapter parameters and model/PEFT versions."
+        )
+    probe_output.loss.backward()
+    if not any(parameter.grad is not None for parameter in trainable):
+        raise RuntimeError(
+            "QLoRA preflight failed: backward completed but no LoRA parameter received gradients."
+        )
+    model.zero_grad(set_to_none=True)
+    del probe_output, probe_batch
+    torch.cuda.empty_cache()
+    print("QLoRA autograd preflight passed: LoRA gradients are connected.")
 
     training_args = TrainingArguments(
         output_dir=str(output_dir / "trainer_checkpoints"),
@@ -197,8 +224,7 @@ def main() -> None:
         per_device_train_batch_size=args.batch_size,
         per_device_eval_batch_size=1,
         gradient_accumulation_steps=args.grad_accum,
-        gradient_checkpointing=True,
-        gradient_checkpointing_kwargs={"use_reentrant": False},
+        gradient_checkpointing=False,
         fp16=True,
         bf16=False,
         optim="paged_adamw_8bit",
