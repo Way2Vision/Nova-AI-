@@ -284,8 +284,8 @@ class RAG2Index:
                     reverse=True,
                 )
                 return candidate_pool[:top_k]
-            except ImportError as exc:
+            except Exception as exc:
                 raise RuntimeError(
-                    "Cross-encoder reranking requires sentence-transformers."
+                    "RAG 2.0 cross-encoder reranking could not be initialized or executed."
                 ) from exc
         return ranked[:top_k]
