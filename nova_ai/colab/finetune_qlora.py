@@ -19,7 +19,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+print("[NOVA 1/8] Importing PyTorch and training libraries...", flush=True)
 import torch
+print(f"[NOVA 2/8] PyTorch {torch.__version__}; CUDA available: {torch.cuda.is_available()}", flush=True)
+print("[NOVA 3/8] Importing datasets, PEFT, and Transformers...", flush=True)
 from datasets import Dataset
 from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
 from transformers import (
@@ -144,17 +147,21 @@ def main() -> None:
     output_dir = Path(args.output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    print("[NOVA 4/8] Reading prepared JSONL datasets...", flush=True)
     train_rows = load_rows(train_path)
     val_rows = load_rows(val_path)
-    print(f"GPU: {torch.cuda.get_device_name(0)}")
-    print(f"Training examples: {len(train_rows)} | validation examples: {len(val_rows)}")
+    print(f"GPU: {torch.cuda.get_device_name(0)}", flush=True)
+    print(f"Training examples: {len(train_rows)} | validation examples: {len(val_rows)}", flush=True)
 
+    print(f"[NOVA 5/8] Downloading/loading tokenizer: {args.base_model}", flush=True)
     tokenizer = AutoTokenizer.from_pretrained(args.base_model, trust_remote_code=False)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
 
+    print("[NOVA 5/8] Tokenizer ready. Tokenizing training and validation examples...", flush=True)
     train_data = tokenize_rows(train_rows, tokenizer, args.max_length)
     val_data = tokenize_rows(val_rows, tokenizer, args.max_length)
+    print(f"[NOVA 5/8] Tokenization complete: {len(train_data)} train / {len(val_data)} validation.", flush=True)
 
     quant_config = BitsAndBytesConfig(
         load_in_4bit=True,
@@ -162,6 +169,7 @@ def main() -> None:
         bnb_4bit_use_double_quant=True,
         bnb_4bit_compute_dtype=torch.float16,
     )
+    print(f"[NOVA 6/8] Downloading/loading 4-bit base model: {args.base_model}. This can take several minutes on Colab.", flush=True)
     model = AutoModelForCausalLM.from_pretrained(
         args.base_model,
         quantization_config=quant_config,
@@ -169,6 +177,7 @@ def main() -> None:
         torch_dtype=torch.float16,
         trust_remote_code=False,
     )
+    print("[NOVA 6/8] Base model loaded. Preparing it for QLoRA...", flush=True)
     model.config.use_cache = False
     # Disable activation/gradient checkpointing for this starter T4 workflow.
     # The previous run showed a re-entrant checkpoint autograd failure even though
@@ -186,6 +195,7 @@ def main() -> None:
         task_type="CAUSAL_LM",
         target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
     )
+    print("[NOVA 7/8] Attaching LoRA adapters...", flush=True)
     model = get_peft_model(model, lora)
     # Do not enable input gradients: checkpointing is deliberately disabled.
     # Verify that PEFT actually exposed trainable adapter parameters.
@@ -197,6 +207,7 @@ def main() -> None:
     # Run one real forward/backward probe before starting the long Trainer job.
     # This catches disconnected autograd graphs immediately instead of wasting
     # an entire training run.
+    print("[NOVA 7/8] Running one-batch forward/backward gradient preflight...", flush=True)
     probe_batch = CausalLMCollator(tokenizer)([train_data[0]])
     probe_device = model.get_input_embeddings().weight.device
     probe_batch = {key: value.to(probe_device) for key, value in probe_batch.items()}
@@ -252,6 +263,7 @@ def main() -> None:
         eval_dataset=val_data,
         data_collator=CausalLMCollator(tokenizer),
     )
+    print("[NOVA 8/8] Starting Trainer.train(); progress will appear below.", flush=True)
     trainer.train()
     metrics = trainer.evaluate()
     model.save_pretrained(output_dir / "adapter")
