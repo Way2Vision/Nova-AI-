@@ -103,7 +103,7 @@ Requires real deployment resources or additional model weights: frontier-scale p
 
 Arbitrary Python/JavaScript subprocess execution is disabled in production by default because `python -I` and Node subprocesses are not OS-level sandboxes. Do not enable `NOVA_ALLOW_UNSANDBOXED_CODE_EXECUTION` on a public server; integrate a dedicated container/VM sandbox first.
 
-Current knowledge retrieval uses normalized term-frequency cosine features rather than a learned embedding model. Live web lookup is used for current or locally-unmatched factual questions, and background refresh applies only to URLs a user has explicitly added.
+The default knowledge retrieval remains normalized term-frequency cosine search. An opt-in RAG 2.0 branch adds persistent multilingual sentence embeddings, hybrid keyword/semantic ranking, optional cross-encoder reranking, and held-out retrieval evaluation while preserving the lexical fallback. See [RAG 2.0 setup and rollout](nova_ai/RAG2.md). Live web lookup is used for current or locally-unmatched factual questions, and background refresh applies only to URLs a user has explicitly added.
 
 The primary application persistence layer currently uses SQLite with WAL. PostgreSQL/pgvector schema and container configuration are included as deployment groundwork; do not assume the runtime is using pgvector until a PostgreSQL store adapter is integrated and selected.
 

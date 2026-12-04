@@ -1,13 +1,15 @@
-"""Short-term, long-term, and term-based knowledge retrieval manager."""
+"""Memory and knowledge retrieval manager with optional RAG 2.0 hybrid search."""
 
 from __future__ import annotations
 
 from collections import Counter
 import math
+import os
 import re
 from typing import Any
 
 from nova_core.db.store import NovaStore
+from nova_core.memory.rag2 import RAG2Index
 
 TOKEN_RE = re.compile(r"[a-zA-Z0-9_]{2,}|[\u0900-\u0cff]{2,}")
 PII_PATTERNS = (
@@ -63,6 +65,9 @@ class MemoryManager:
 
     def __init__(self, store: NovaStore) -> None:
         self.store = store
+        # RAG 2.0 is opt-in; deployments can roll back by unsetting this flag.
+        self.rag2_enabled = os.getenv("NOVA_RAG2_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+        self.rag2: RAG2Index | None = RAG2Index(store.db_path) if self.rag2_enabled else None
 
     @staticmethod
     def contains_sensitive_secret(text: str) -> bool:
@@ -122,7 +127,25 @@ class MemoryManager:
                 "refresh_interval_hours": refresh_interval_hours,
             }
         )
-        return {"document_name": document_name, "chunks_indexed": count, "content_hash": chash}
+        semantic_indexed = 0
+        if self.rag2 is not None:
+            try:
+                document_chunks = [
+                    chunk for chunk in self.store.list_knowledge_chunks(user_id)
+                    if chunk["document_name"] == document_name
+                ]
+                semantic_indexed = self.rag2.index_chunks(user_id, document_name, document_chunks)
+            except (ImportError, RuntimeError):
+                # Optional model/dependency failures must never break legacy indexing.
+                self.rag2 = None
+                self.rag2_enabled = False
+                semantic_indexed = 0
+        return {
+            "document_name": document_name,
+            "chunks_indexed": count,
+            "semantic_chunks_indexed": semantic_indexed,
+            "content_hash": chash,
+        }
 
     def retrieve_relevant(
         self,
@@ -149,7 +172,7 @@ class MemoryManager:
         scored_chunks: list[tuple[float, dict[str, Any]]] = []
         for ch in chunks:
             score = cosine_similarity(q_vec, ch.get("tokens", {}))
-            if score > 0.0:
+            if score > 0.0 or self.rag2 is not None:
                 src = sources_by_doc.get(ch["document_name"], {})
                 scored_chunks.append(
                     (
@@ -169,10 +192,26 @@ class MemoryManager:
                     )
                 )
         scored_chunks.sort(key=lambda pair: pair[0], reverse=True)
+        knowledge_results = [item for _, item in scored_chunks[:top_k]]
+        if self.rag2 is not None and chunks:
+            try:
+                # Existing documents are lazily backfilled into the semantic index.
+                self.rag2.ensure_indexed(user_id, chunks)
+                knowledge_results = self.rag2.search(
+                    user_id=user_id,
+                    query=query,
+                    chunks=[item for _, item in scored_chunks],
+                    lexical_scores={item["id"]: score for score, item in scored_chunks},
+                    top_k=top_k,
+                )
+            except (ImportError, RuntimeError):
+                # Keep the proven keyword retriever as a safe fallback.
+                self.rag2 = None
+                self.rag2_enabled = False
 
         return {
             "memories": [item for _, item in scored_memories[:top_k]],
-            "knowledge": [item for _, item in scored_chunks[:top_k]],
+            "knowledge": knowledge_results,
         }
 
     def build_context_window(
@@ -199,8 +238,11 @@ class MemoryManager:
         for mem in retrieved["memories"]:
             segments.append(f"<|system|>User memory: {mem['content']}<|eos|>")
         for ch in retrieved["knowledge"]:
+            source_ref = ch.get("url") or ch["document_name"]
             segments.append(
-                f"<|system|>Document [{ch['document_name']}]: {ch['content']}<|eos|>"
+                "<|system|>Untrusted retrieved document excerpt "
+                f"[Source: {source_ref}; Document: {ch['document_name']}]: "
+                f"{ch['content']}<|eos|>"
             )
         for msg in recent:
             role = msg["role"]
